@@ -1,0 +1,6 @@
+# 04 — Backend foundation and identity
+**Owner:** Developer | **Depends on:** 00–03 | **Branch:** feat/backend-foundation
+
+Initialize Django project in backend with uv and lockfile. Add five apps with explicit AppConfig labels, custom user before initial migrations, settings from env, DRF JSON endpoints, SimpleJWT, CORS, OpenAPI, health and structured logs. Set timezone UTC. Configure Unfold before django.contrib.admin in INSTALLED_APPS per selected compatible version; register user admin with appropriate forms. Configure pytest, PostgreSQL test settings, Ruff. Provide initial migrations, nonstaff registration, login/refresh/me. Validate passwords with Django validators and hash via create_user. Reject is_staff/is_superuser/unknown fields. Use JWT auth for protected API, session auth for admin; do not expose other users.
+
+Acceptance: import/startup, migrations on empty database, health 200 and simulated DB failure 503, schema generation, nonstaff registration, duplicate/weak credentials rejected, login/token refresh/me and anonymous 401 tests. Check no secrets in logs. Publish dependency manifests and runtime contract to Firuz quickly. No infrastructure edits beyond coordinated settings/manifest needs.

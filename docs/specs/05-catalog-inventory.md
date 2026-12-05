@@ -1,0 +1,6 @@
+# 05 — Catalog and inventory
+**Owner:** Developer | **Depends on:** 04, contracts 01–02 | **Branch:** feat/catalog-inventory
+
+Implement Category, Product, Variant, Stock models, constraints and migrations. Create stock 0 in same transaction as variant via shared service, including admin creation; prohibit unmanaged bulk creation. Normalize size/color, immutable parent links, validate images, nonnegative Decimal prices. Public category/product list/detail, category slug filter, active-only and availability. Staff manage catalog; use service-backed stock adjustment with delta and row locks. Ensure catalog updates honor lock ordering in 01, no inline write bypass. Demo seed idempotent: sample active clothing categories/products/variants, a zero-stock variant and at least one variant with stock 1. Do not reset existing stock on repeated seed; no fixed password.
+
+Acceptance: uniqueness and nonnegative constraints, active filtering, image validation, variant stock initialization rollback, stock adjustment negative rejection, correct concurrent adjustments, permission tests. Read APIs conform to 02. Seed twice does not duplicate or replenish inventory. Provide actual OpenAPI and seed instructions to QA.

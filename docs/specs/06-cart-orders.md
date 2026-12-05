@@ -1,0 +1,8 @@
+# 06 — Cart, checkout and orders
+**Owner:** Developer | **Depends on:** 04–05 | **Branch:** feat/cart-orders
+
+Create Cart/CartItem and Order/OrderItem, migrations and services. Cart row persistent; ensure row exists then lock before mutations/read for checkout. PUT set quantity, DELETE remove; no reserve. Checkout follows spec 01 exactly: lock cart then categories/products/variants/stocks ordered by PK, revalidate active/availability, compute prices and total with Decimal, create order/snapshots, allocate inventory, clear items within one atomic transaction. Roll back entirely on any failure. Never trust client totals. Orders private to owner. Cancel with order lock then stocks, enforce state/actor, restore once. Admin status updates use same service, require permissions. No arbitrary order/status edits.
+
+Tests: implement every GWT scenario; check database before/after errors, inject a controlled failure after a partial mutation to prove rollback, assert unchanged cart on failure. Concurrent tests use pytest.mark.django_db(transaction=True) or TransactionTestCase, independent per-thread DB connections (close_old_connections / cleanup), committed setup, barrier before service call, bounded joins and propagate worker exceptions. Assert exact number of orders, quantities and stock, not only HTTP results. No SQLite substitution. Test complete status transition matrix including owner/other/staff and cancellation no-op. Test real admin actions or form integration cannot bypass rules.
+
+Acceptance: endpoints conform to contract, critical tests pass on PostgreSQL, snapshots remain immutable, error handling and authorization tested. Manual QA verifies after integration. Do not mark completed until real results recorded.
