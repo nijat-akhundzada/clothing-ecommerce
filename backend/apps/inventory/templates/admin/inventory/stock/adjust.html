@@ -1,0 +1,13 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  <div class="max-w-xl">
+    <h1 class="font-semibold text-xl mb-3">{{ title }}</h1>
+    <p class="mb-4">{{ stock.variant }} · {{ stock.quantity }} units currently available</p>
+    <form method="post" class="space-y-3">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button type="submit" class="bg-primary-600 text-white rounded-default px-4 py-2">Apply adjustment</button>
+    </form>
+  </div>
+{% endblock %}
