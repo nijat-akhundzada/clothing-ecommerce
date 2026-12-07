@@ -1,0 +1,121 @@
+from decimal import Decimal
+
+from django.db import transaction
+
+from apps.cart.services import (
+    clear_locked_cart,
+    get_or_create_cart,
+    lock_cart,
+    read_locked_items,
+)
+from apps.catalog.services import lock_sellable_variants
+from apps.inventory.services import allocate_locked, lock_stocks, restore_locked
+from common.errors import AppError
+
+from .models import Order, OrderItem, OrderStatus
+
+NEXT_STATUS = {
+    OrderStatus.PENDING: OrderStatus.CONFIRMED,
+    OrderStatus.CONFIRMED: OrderStatus.SHIPPED,
+    OrderStatus.SHIPPED: OrderStatus.DELIVERED,
+}
+MAX_TOTAL = Decimal("99999999999999.99")
+
+
+def checkout(user, recipient):
+    get_or_create_cart(user)
+    with transaction.atomic():
+        cart = lock_cart(user)
+        quantities = dict(read_locked_items(cart))
+        if not quantities:
+            raise AppError("empty_cart", "Your cart is empty.")
+        variants = lock_sellable_variants(quantities)
+        stocks = lock_stocks(quantities)
+        if any(stocks[pk].quantity < quantity for pk, quantity in quantities.items()):
+            raise AppError("insufficient_stock", "One or more items are unavailable.")
+
+        lines = []
+        for pk, quantity in quantities.items():
+            variant = variants[pk]
+            lines.append(
+                OrderItem(
+                    variant_id=pk,
+                    product_name=variant.product.name,
+                    size=variant.size,
+                    color=variant.color,
+                    unit_price=variant.unit_price,
+                    quantity=quantity,
+                    line_total=variant.unit_price * quantity,
+                )
+            )
+        total = sum((line.line_total for line in lines), Decimal("0"))
+        if total > MAX_TOTAL:
+            raise AppError(
+                "total_out_of_range", "The order total exceeds the supported amount."
+            )
+        order = Order.objects.create(
+            user=user,
+            total=total,
+            recipient_name=recipient["recipient_name"],
+            phone=recipient["phone"],
+            address=recipient["address"],
+        )
+        for line in lines:
+            line.order = order
+        OrderItem.objects.bulk_create(lines)
+        allocate_locked(stocks, quantities)
+        clear_locked_cart(cart)
+        return order
+
+
+def can_fulfill(actor):
+    return actor.is_active and actor.is_staff and actor.has_perm("orders.fulfill_order")
+
+
+def _lock_order(order_id, owner=None):
+    orders = Order.objects.select_for_update()
+    if owner is not None:
+        orders = orders.filter(user=owner)
+    try:
+        return orders.get(pk=order_id)
+    except Order.DoesNotExist:
+        raise AppError("not_found", "Order not found.", 404) from None
+
+
+@transaction.atomic
+def cancel_order(actor, order_id, *, customer_scope=True):
+    if not customer_scope and not can_fulfill(actor):
+        raise AppError("permission_denied", "You cannot manage orders.", 403)
+    order = _lock_order(order_id, owner=actor if customer_scope else None)
+    if order.status == OrderStatus.CANCELLED:
+        return order
+    eligible = order.status == OrderStatus.PENDING or (
+        not customer_scope and order.status == OrderStatus.CONFIRMED
+    )
+    if not eligible:
+        raise AppError("invalid_cancellation", "This order can no longer be cancelled.")
+    quantities = dict(order.items.values_list("variant_id", "quantity"))
+    restore_locked(lock_stocks(quantities), quantities)
+    order.status = OrderStatus.CANCELLED
+    order.save(update_fields=["status", "updated_at"])
+    return order
+
+
+@transaction.atomic
+def transition_order(actor, order_id, target):
+    if not can_fulfill(actor):
+        raise AppError("permission_denied", "You cannot manage orders.", 403)
+    order = _lock_order(order_id)
+    if target not in NEXT_STATUS.values() or NEXT_STATUS.get(order.status) != target:
+        raise AppError("invalid_transition", "This status change is not allowed.")
+    order.status = target
+    order.save(update_fields=["status", "updated_at"])
+    return order
+
+
+def list_customer_orders(user):
+    return (
+        Order.objects.filter(user=user)
+        .prefetch_related("items")
+        .order_by("-created_at", "-id")
+    )
