@@ -15,7 +15,7 @@ export function ProductImage({ product, priority = false }: { product: Product; 
   return (
     <div className="product-image">
       <Image unoptimized fill preload={priority} src={image} alt={product.name}
-        sizes={priority ? "(min-width: 800px) 55vw, 100vw" : "(min-width: 800px) 32vw, 50vw"} />
+        sizes={priority ? "(min-width: 800px) 55vw, 100vw" : "(min-width: 960px) 25vw, 50vw"} />
     </div>
   );
 }

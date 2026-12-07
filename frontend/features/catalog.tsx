@@ -2,11 +2,11 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { type FormEvent, useCallback, useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { Drawer } from "@/components/drawer";
-import { ErrorNotice, Pagination, ProductImage } from "@/components/shop";
+import { ErrorNotice, ProductImage } from "@/components/shop";
 import { json, money, request, type Cart, type Category, type Page, type Product } from "@/lib/api";
 import { loginPath, useAuth } from "@/lib/auth";
 import { useShop } from "@/lib/shop-state";
@@ -17,117 +17,320 @@ const loadFacets = () => request<{ sizes: string[]; colors: string[] }>("/catalo
 const loadNew = () => request<Page<Product>>("/products/?sort=newest");
 const loadFeatured = () => request<Page<Product>>("/products/?featured=true");
 
-function ProductGrid({ products }: { products: Product[] }) {
-  return <div className="product-grid">{products.map((product) => <ProductCard key={product.id} product={product} />)}</div>;
+function ProductGrid({ products, from, savePosition }: {
+  products: Product[];
+  from?: string;
+  savePosition?: () => void;
+}) {
+  return <div className="product-grid">{products.map((product) =>
+    <ProductCard key={product.id} product={product} from={from} savePosition={savePosition} />)}</div>;
+}
+
+function ProductRail({ title, href, products }: { title: string; href: string; products: Product[] }) {
+  const track = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const [edges, setEdges] = useState({ left: false, right: false });
+  useEffect(() => {
+    const element = track.current;
+    if (!element) return;
+    function measure() {
+      if (!element) return;
+      setEdges({ left: element.scrollLeft > 1, right: element.scrollLeft + element.clientWidth < element.scrollWidth - 1 });
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    element.addEventListener("scroll", measure, { passive: true });
+    return () => { observer.disconnect(); element.removeEventListener("scroll", measure); };
+  }, [products.length]);
+
+  function move(direction: number) {
+    const element = track.current;
+    if (!element) return;
+    const gap = parseFloat(getComputedStyle(element).columnGap) || 0;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    element.scrollBy({ left: direction * (element.clientWidth + gap), behavior: reduceMotion ? "instant" : "smooth" });
+  }
+
+  return (
+    <section className="retail-section" aria-labelledby={titleId}>
+      <div className="retail-section-heading">
+        <h2 id={titleId}>{title}</h2>
+        <div className="rail-actions">
+          <Link href={href}>View all</Link>
+          <button type="button" onClick={() => move(-1)} disabled={!edges.left} aria-label={`Previous ${title.toLowerCase()}`}>←</button>
+          <button type="button" onClick={() => move(1)} disabled={!edges.right} aria-label={`Next ${title.toLowerCase()}`}>→</button>
+        </div>
+      </div>
+      <div className="product-rail" ref={track}>
+        {products.map((product) => <ProductCard key={product.id} product={product} />)}
+      </div>
+    </section>
+  );
 }
 
 export function HomeMerchandising() {
   const categories = useResource(loadCategories);
   const featured = useResource(loadFeatured);
   const arrivals = useResource(loadNew);
-  const promoted = categories.data?.filter((category) => category.is_featured) ?? [];
   return (
-    <div className="shell editorial-sections">
+    <div className="shell retail-home">
       <section id="collections" aria-labelledby="collection-title">
-        <div className="collection-heading"><h2 id="collection-title">Shop by collection</h2><Link href="/products">View all ↗</Link></div>
+        <div className="retail-section-heading"><h2 id="collection-title">Shop by category</h2><Link href="/products">All clothing</Link></div>
         <ErrorNotice error={categories.error} />
-        {categories.loading && <p role="status">Loading collections…</p>}
-        <div className="collection-links">
-          {categories.data?.map((category) => <Link key={category.id} href={`/products?category=${category.slug}`}>
-            <span>{category.name}</span><span aria-hidden="true">↗</span>
-          </Link>)}
+        {categories.loading && <p className="muted" role="status">Loading categories…</p>}
+        <div className="retail-category-list">
+          {categories.data?.map((category) => <Link key={category.id} href={`/products?category=${category.slug}`}>{category.name}<span aria-hidden="true">↗</span></Link>)}
         </div>
       </section>
-      {featured.data?.results.length ? <section aria-labelledby="featured-title">
-        <div className="collection-heading"><h2 id="featured-title">The FORMA edit</h2><Link href="/products?featured=true">View the edit ↗</Link></div>
-        <ProductGrid products={featured.data.results.slice(0, 3)} />
-      </section> : null}
-      <ErrorNotice error={featured.error} />
-      {promoted.map((category) => category.collection_message && <section className="promotion" key={category.id}>
-        <div><p className="eyebrow">{category.name}</p><h2>{category.collection_message}</h2></div>
-        <Link className="button" href={`/products?category=${category.slug}`}>Explore collection ↗</Link>
-      </section>)}
-      <section aria-labelledby="arrivals-title">
-        <div className="collection-heading"><h2 id="arrivals-title">New arrivals</h2><Link href="/products?sort=newest">View arrivals ↗</Link></div>
-        <ErrorNotice error={arrivals.error} />
-        {arrivals.loading && <p role="status">Loading arrivals…</p>}
-        {arrivals.data && <ProductGrid products={arrivals.data.results.slice(0, 3)} />}
-      </section>
+      <ErrorNotice error={arrivals.error ?? featured.error} />
+      {arrivals.loading && <p className="muted" role="status">Loading new arrivals…</p>}
+      {!!arrivals.data?.results.length && <ProductRail title="New arrivals" href="/products?sort=newest" products={arrivals.data.results} />}
+      {!!featured.data?.results.length && <ProductRail title="Featured products" href="/products?featured=true" products={featured.data.results} />}
     </div>
   );
 }
 
-const filterKeys = ["search", "category", "size", "color", "min_price", "max_price", "availability", "featured", "sort"] as const;
-type Filters = Partial<Record<(typeof filterKeys)[number], string>>;
+const filterKeys = ["category", "size", "color", "min_price", "max_price", "availability"] as const;
+const queryKeys = ["search", "featured", "sort", ...filterKeys] as const;
+type Filters = Partial<Record<(typeof queryKeys)[number], string>>;
+type Facets = { sizes: string[]; colors: string[] };
+type Listing = { products: Product[]; total: number; page: number; hasMore: boolean };
+type Snapshot = { query: string; listing: Listing; scrollY: number };
+let catalogReturn: Snapshot | null = null;
 
-export function Browse({ initial }: { initial: Filters }) {
-  const [filters, setFilters] = useState(initial);
-  const [page, setPage] = useState(1);
+const sortChoices = [
+  { value: "", label: "Recommended" }, { value: "newest", label: "Newest arrivals" },
+  { value: "price_asc", label: "Price: low to high" }, { value: "price_desc", label: "Price: high to low" },
+];
+
+const standardSizes = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL"];
+
+const swatchColors: Record<string, string> = {
+  black: "#2d2e2b", chalk: "#f5f1e8", cream: "#efe6d2", oat: "#d3c1a5", charcoal: "#494945",
+  indigo: "#314668", stone: "#b9b09f", olive: "#7b8063", sand: "#cfb99a", white: "#fff",
+  navy: "#303a50", rose: "#c38687", blue: "#8ca9c6", green: "#3f6351", ecru: "#e5ded0",
+  caramel: "#a9754d", brown: "#735543", camel: "#b4885c", burgundy: "#733a48", sage: "#9ca88c",
+};
+
+function catalogHref(query: string) {
+  return query ? `/products?${query}` : "/products";
+}
+
+function makeQuery(filters: Filters) {
+  const query = new URLSearchParams();
+  for (const key of queryKeys) if (filters[key]) query.set(key, filters[key]);
+  return query.toString();
+}
+
+export function Browse() {
+  const params = useSearchParams();
+  const filters: Filters = {};
+  for (const key of queryKeys) {
+    const value = params.get(key);
+    if (value) filters[key] = value;
+  }
+  const query = makeQuery(filters);
+  return <BrowseResults key={query} filters={filters} query={query} />;
+}
+
+function BrowseResults({ filters, query }: { filters: Filters; query: string }) {
+  const [restored] = useState(() => catalogReturn?.query === query ? catalogReturn : null);
+  const [listing, setListing] = useState<Listing | null>(restored?.listing ?? null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<unknown>(null);
   const [open, setOpen] = useState(false);
+  const moreRequest = useRef<AbortController | null>(null);
   const categories = useResource(loadCategories);
   const facets = useResource(loadFacets);
-  const load = useCallback(() => {
-    const query = new URLSearchParams({ page: String(page) });
-    for (const key of filterKeys) {
-      if (filters[key]) query.set(key, filters[key]);
-    }
-    return request<Page<Product>>(`/products/?${query}`);
-  }, [filters, page]);
-  const products = useResource(load);
+  const category = categories.data?.find((item) => item.slug === filters.category);
+  const heading = filters.search ? `Results for “${filters.search}”` : filters.featured ? "Featured products" : category?.name ?? "All clothing";
+  const activeFilters = filterKeys.filter((key) => filters[key]);
+  const href = catalogHref(query);
 
-  function apply(event: FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    if (restored) {
+      if (catalogReturn === restored) catalogReturn = null;
+      let frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => window.scrollTo({ top: restored.scrollY, behavior: "instant" }));
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    const controller = new AbortController();
+    const url = new URLSearchParams(query);
+    url.set("page", "1");
+    request<Page<Product>>(`/products/?${url}`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) })
+      .then((response) => {
+        if (!controller.signal.aborted) setListing({ products: response.results, total: response.count, page: 1, hasMore: !!response.next });
+      })
+      .catch((failure) => { if (!controller.signal.aborted) setError(failure); });
+    return () => controller.abort();
+  }, [query, restored]);
+
+  useEffect(() => () => moreRequest.current?.abort(), []);
+
+  function update(next: Filters) {
+    setOpen(false);
+    const nextQuery = makeQuery(next);
+    if (nextQuery !== query) {
+      catalogReturn = null;
+      window.history.replaceState(null, "", catalogHref(nextQuery));
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+  }
+
+  function clearFilters() {
+    update({ search: filters.search, featured: filters.featured, sort: filters.sort });
+  }
+
+  function applyFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const next: Filters = { search: filters.search, sort: filters.sort, featured: filters.featured };
-    for (const key of ["category", "size", "color", "min_price", "max_price", "availability"] as const) {
-      next[key] = String(form.get(key) ?? "");
-    }
-    setFilters(next);
-    setPage(1);
-    setOpen(false);
+    const next = { ...filters };
+    for (const key of filterKeys) next[key] = String(form.get(key) ?? "");
+    update(next);
   }
+
+  async function loadMore() {
+    if (!listing?.hasMore || moreRequest.current) return;
+    const controller = new AbortController();
+    moreRequest.current = controller;
+    setLoadingMore(true);
+    setError(null);
+    const page = listing.page + 1;
+    const url = new URLSearchParams(query);
+    url.set("page", String(page));
+    try {
+      const response = await request<Page<Product>>(`/products/?${url}`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+      });
+      if (!controller.signal.aborted) {
+        const known = new Set(listing.products.map((product) => product.id));
+        setListing({
+          products: [...listing.products, ...response.results.filter((product) => !known.has(product.id))],
+          total: response.count, page, hasMore: !!response.next,
+        });
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure);
+    } finally {
+      moreRequest.current = null;
+      if (!controller.signal.aborted) setLoadingMore(false);
+    }
+  }
+
+  const controls = <CatalogFilters filters={filters} categories={categories.data ?? []} facets={facets.data}
+    error={categories.error ?? facets.error} onApply={applyFilters} />;
   return (
-    <section className="shell page-content" aria-labelledby="browse-title">
-      <p className="eyebrow">The wardrobe</p>
-      <h1 id="browse-title">{filters.search ? `Search: ${filters.search}` : filters.featured ? "The FORMA edit" : "Shop clothing"}</h1>
-      <div className="browse-toolbar">
-        <button type="button" className="button secondary" onClick={() => setOpen(true)}>Filters</button>
-        <span className="muted" role="status">{products.data ? `${products.data.count} styles` : "Loading styles…"}</span>
-        <label>Sort <select value={filters.sort ?? ""} onChange={(event) => { setFilters({ ...filters, sort: event.target.value }); setPage(1); }}>
-          <option value="">Default</option><option value="newest">Newest</option>
-          <option value="price_asc">Price · Low to high</option><option value="price_desc">Price · High to low</option>
-        </select></label>
+    <section className="shell retail-catalog" aria-labelledby="browse-title">
+      <nav className="retail-breadcrumb" aria-label="Breadcrumb">
+        <ol><li><Link href="/">Home</Link></li><li><Link href="/products">Shop</Link></li>
+          {(category || filters.search || filters.featured) && <li aria-current="page">{category?.name ?? (filters.search ? "Search results" : "Featured")}</li>}
+        </ol>
+      </nav>
+      <h1 id="browse-title">{heading}</h1>
+      <div className="retail-catalog-layout">
+        <aside className="retail-sidebar" aria-label="Product filters">
+          <div className="retail-sidebar-title"><h2>Filters</h2>{activeFilters.length > 0 && <button type="button" onClick={clearFilters}>Reset</button>}</div>
+          {controls}
+        </aside>
+        <div className="retail-results">
+          <div className="retail-toolbar">
+            <button className="retail-mobile-filter" type="button" onClick={() => setOpen(true)}>Filters{activeFilters.length > 0 && ` (${activeFilters.length})`}</button>
+            <span className="retail-count" role="status">{listing ? `${listing.total} ${listing.total === 1 ? "product" : "products"}` : error ? "Products unavailable" : "Loading products…"}</span>
+            <label><span>Sort by</span><select value={filters.sort ?? ""} onChange={(event) => update({ ...filters, sort: event.target.value })}>
+              {sortChoices.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select></label>
+          </div>
+          {activeFilters.length > 0 && <ul className="active-filters" aria-label="Applied filters">
+            {activeFilters.map((key) => {
+              const labels = { category: category?.name ?? filters.category, size: `Size ${filters.size}`, color: filters.color,
+                min_price: `Min ${filters.min_price} ₼`, max_price: `Max ${filters.max_price} ₼`, availability: filters.availability === "true" ? "In stock" : "Sold out" };
+              return <li key={key}><button type="button" onClick={() => update({ ...filters, [key]: undefined })} aria-label={`Remove filter: ${labels[key]}`}>{labels[key]} <span aria-hidden="true">×</span></button></li>;
+            })}
+          </ul>}
+          <ErrorNotice error={error} />
+          {!listing && !error && <div className="product-grid" aria-hidden="true">
+            {[0, 1, 2, 3, 4, 5].map((index) => <div className="retail-skeleton" key={index} />)}
+          </div>}
+          {listing?.products.length === 0 && <div className="empty"><p>No products match these filters.</p>
+            <button className="text-link" onClick={() => update({})}>Clear search and filters</button></div>}
+          {!!listing?.products.length && <>
+            <ProductGrid products={listing.products} from={href} savePosition={() => {
+              catalogReturn = { query, listing, scrollY: window.scrollY };
+            }} />
+            <div className="retail-load-more">
+              <p>Showing {listing.products.length} of {listing.total} products</p>
+              {listing.hasMore && <button className="button secondary" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? "Loading products…" : "Load more"}</button>}
+            </div>
+          </>}
+        </div>
       </div>
       {open && <Drawer title="Filters" onClose={() => setOpen(false)}>
-        <ErrorNotice error={categories.error ?? facets.error} />
-        <form className="form-stack" onSubmit={apply}>
-          <label>Category <select name="category" defaultValue={filters.category ?? ""}><option value="">All categories</option>
-            {categories.data?.map((item) => <option value={item.slug} key={item.id}>{item.name}</option>)}
-          </select></label>
-          <label>Size <select name="size" defaultValue={filters.size ?? ""}><option value="">All sizes</option>
-            {facets.data?.sizes.map((value) => <option key={value}>{value}</option>)}
-          </select></label>
-          <label>Color <select name="color" defaultValue={filters.color ?? ""}><option value="">All colors</option>
-            {facets.data?.colors.map((value) => <option key={value}>{value}</option>)}
-          </select></label>
-          <div className="price-fields">
-            <label>Minimum (AZN)<input type="number" min={0} step=".01" name="min_price" defaultValue={filters.min_price} /></label>
-            <label>Maximum (AZN)<input type="number" min={0} step=".01" name="max_price" defaultValue={filters.max_price} /></label>
-          </div>
-          <label>Availability <select name="availability" defaultValue={filters.availability ?? ""}>
-            <option value="">All styles</option><option value="true">In stock</option><option value="false">Sold out</option>
-          </select></label>
-          <button className="button">Show results</button>
-        </form>
+        {activeFilters.length > 0 && <button className="text-link" type="button" onClick={clearFilters}>Reset filters</button>}
+        {controls}
       </Drawer>}
-      <ErrorNotice error={products.error} />
-      {products.data?.results.length === 0 && <div className="empty"><p>No styles match these filters.</p>
-        <button className="text-link" onClick={() => { setFilters({}); setPage(1); }}>Clear filters</button></div>}
-      {products.data && <>
-        <ProductGrid products={products.data.results} />
-        <Pagination page={page} previous={products.data.previous} next={products.data.next} onChange={setPage} />
-      </>}
     </section>
+  );
+}
+
+function CatalogFilters({ filters, categories, facets, error, onApply }: {
+  filters: Filters;
+  categories: Category[];
+  facets: Facets | null;
+  error: unknown;
+  onApply: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  const sizes = [...(facets?.sizes ?? (filters.size ? [filters.size] : []))].sort((left, right) => {
+    const leftRank = standardSizes.indexOf(left);
+    const rightRank = standardSizes.indexOf(right);
+    if (leftRank < 0 && rightRank < 0) return left.localeCompare(right, undefined, { numeric: true });
+    if (leftRank < 0) return 1;
+    if (rightRank < 0) return -1;
+    return leftRank - rightRank;
+  });
+  const colors = facets?.colors ?? (filters.color ? [filters.color] : []);
+  return (
+    <form className="retail-filters" onSubmit={onApply}>
+      <ErrorNotice error={error} />
+      <div className="retail-filter-groups">
+        <details open>
+          <summary>Category</summary>
+          <div className="filter-options">
+            <label><input type="radio" name="category" value="" defaultChecked={!filters.category} />All clothing</label>
+            {categories.map((item) => <label key={item.slug}><input type="radio" name="category" value={item.slug} defaultChecked={item.slug === filters.category} />{item.name}</label>)}
+          </div>
+        </details>
+        <details open>
+          <summary>Size</summary>
+          <div className="filter-sizes">
+            {["", ...sizes].map((size) => <label key={size}><input type="radio" name="size" value={size} defaultChecked={size === (filters.size ?? "")} /><span>{size || "All"}</span></label>)}
+          </div>
+        </details>
+        <details open>
+          <summary>Color</summary>
+          <div className="filter-options filter-colors">
+            {["", ...colors].map((color) => <label key={color}>
+              <input type="radio" name="color" value={color} defaultChecked={color === (filters.color ?? "")} />
+              {color && <span className="color-dot" aria-hidden="true" style={{ backgroundColor: swatchColors[color] ?? "transparent" }} />}
+              <span>{color || "All colors"}</span>
+            </label>)}
+          </div>
+        </details>
+        <details open>
+          <summary>Price</summary>
+          <div className="retail-prices">
+            <label>Min ₼ <input type="number" min={0} step=".01" name="min_price" defaultValue={filters.min_price} placeholder="0.00" /></label>
+            <label>Max ₼ <input type="number" min={0} step=".01" name="max_price" defaultValue={filters.max_price} placeholder="Any" /></label>
+          </div>
+        </details>
+        <details open>
+          <summary>Availability</summary>
+          <div className="filter-options">{[["", "All products"], ["true", "In stock"], ["false", "Sold out"]].map(([value, label]) =>
+            <label key={value}><input type="radio" name="availability" value={value} defaultChecked={value === (filters.availability ?? "")} />{label}</label>)}</div>
+        </details>
+      </div>
+      <button className="button">Apply filters</button>
+    </form>
   );
 }
 
@@ -151,19 +354,23 @@ function Favorite({ product }: { product: Product }) {
   </>;
 }
 
-function ProductCard({ product }: { product: Product }) {
+function ProductCard({ product, from, savePosition }: { product: Product; from?: string; savePosition?: () => void }) {
   const cheapest = product.variants.reduce<string | null>(
     (price, variant) => price === null || Number(variant.unit_price) < Number(price) ? variant.unit_price : price, null,
   );
+  const href = from ? `/products/${product.slug}?from=${encodeURIComponent(from)}` : `/products/${product.slug}`;
   return (
     <article className="product-tile">
-      <Link className="product-card" href={`/products/${product.slug}`}>
+      <Link className="product-card" href={href} onNavigate={savePosition} prefetch={false}>
         <ProductImage product={product} />
         <div className="card-copy">
           <h3>{product.name}</h3>
-          {cheapest !== null && <span>{product.variants.some((item) => item.unit_price !== cheapest) ? "From " : ""}{money(cheapest)}</span>}
+          <p className="card-category">{product.category.name}</p>
+          <p className="card-price">{cheapest !== null ?
+            <>{product.variants.some((item) => item.unit_price !== cheapest) && "From "}{money(cheapest).replace(" AZN", " ₼")}</>
+            : "Price unavailable"}
+          </p>
         </div>
-        <p className="muted">{product.variants.some((variant) => variant.available) ? product.category.name : "Sold out"}</p>
       </Link>
       <Favorite product={product} />
     </article>
@@ -182,12 +389,12 @@ export function Wishlist() {
   </>;
 }
 
-export function ProductDetail({ slug }: { slug: string }) {
+export function ProductDetail({ slug, returnTo }: { slug: string; returnTo?: string }) {
   const load = useCallback(() => request<Product>(`/products/${encodeURIComponent(slug)}/`), [slug]);
   const { data, error, loading } = useResource(load);
   return (
     <div className="shell page-content">
-      <Link className="back-link" href="/products">← Shop all clothing</Link>
+      <Link className="back-link" href={returnTo ?? "/products"} scroll={!returnTo}>{returnTo ? "← Back to results" : "← Shop all clothing"}</Link>
       {loading && <p role="status">Loading product…</p>}
       <ErrorNotice error={error} />
       {data && <><ProductInfo key={data.id} product={data} /><Related product={data} /></>}
