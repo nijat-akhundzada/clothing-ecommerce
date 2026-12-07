@@ -16,6 +16,7 @@ COPY --from=uv_bin /uv /uvx /usr/local/bin/
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --no-cache-dir --upgrade "pip>=26.2.0" \
     && groupadd --system --gid 10001 appuser \
     && useradd --system --uid 10001 --gid appuser --home-dir /app --shell /sbin/nologin appuser
 
