@@ -16,11 +16,9 @@ class PaymentStatus(models.TextChoices):
     FAILED = "FAILED", "Failed"
 
 
-UNRESOLVED = (PaymentStatus.STARTING, PaymentStatus.PENDING, PaymentStatus.UNKNOWN)
-UNSUCCESSFUL = (PaymentStatus.DECLINED, PaymentStatus.CANCELLED, PaymentStatus.FAILED)
-
-
 class Payment(Timestamped):
+    """Historical payment record retained with its original database schema."""
+
     order = models.OneToOneField(
         "orders.Order", on_delete=models.PROTECT, related_name="payment"
     )

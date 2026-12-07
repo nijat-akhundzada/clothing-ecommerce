@@ -23,21 +23,6 @@ class RecipientSerializer(StrictSerializer):
     phone = ContactField(max_length=32)
     address = ContactField(max_length=500)
 
-    payment_method = serializers.ChoiceField(
-        choices=PaymentMethod, default=PaymentMethod.OFFLINE
-    )
-    checkout_key = serializers.UUIDField(required=False)
-
-    def validate(self, attrs):
-        if (
-            attrs["payment_method"] == PaymentMethod.UNITED_PAYMENT
-            and "checkout_key" not in attrs
-        ):
-            raise serializers.ValidationError(
-                {"checkout_key": "Provide a checkout key for online payment only."}
-            )
-        return attrs
-
     def validate_phone(self, value):
         if (
             not re.fullmatch(r"[0-9 ()+\-]+", value)
@@ -74,6 +59,8 @@ class OrderSerializer(serializers.ModelSerializer):
     payment_status = serializers.SerializerMethodField()
 
     def get_payment_status(self, order) -> str | None:
+        if order.payment_method == PaymentMethod.OFFLINE:
+            return None
         payment = getattr(order, "payment", None)
         return payment.status if payment else None
 
@@ -101,9 +88,7 @@ class CheckoutView(generics.GenericAPIView):
     def post(self, request):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        data = dict(serializer.validated_data)
-        method, key = data.pop("payment_method"), data.pop("checkout_key", None)
-        order = checkout(request.user, data, payment_method=method, checkout_key=key)
+        order = checkout(request.user, serializer.validated_data)
         return Response(OrderSerializer(order).data, status=201)
 
 
