@@ -10,9 +10,10 @@ from apps.cart.services import (
 )
 from apps.catalog.services import lock_sellable_variants
 from apps.inventory.services import allocate_locked, lock_stocks, restore_locked
+from apps.payments.models import Payment, PaymentStatus
 from common.errors import AppError
 
-from .models import Order, OrderItem, OrderStatus
+from .models import Order, OrderItem, OrderStatus, PaymentMethod
 
 NEXT_STATUS = {
     OrderStatus.PENDING: OrderStatus.CONFIRMED,
@@ -94,6 +95,11 @@ def cancel_order(actor, order_id, *, customer_scope=True):
     )
     if not eligible:
         raise AppError("invalid_cancellation", "This order can no longer be cancelled.")
+    if order.payment_method == PaymentMethod.UNITED_PAYMENT:
+        raise AppError(
+            "payment_cancellation_blocked",
+            "This historical online order requires staff review before cancellation.",
+        )
     quantities = dict(order.items.values_list("variant_id", "quantity"))
     restore_locked(lock_stocks(quantities), quantities)
     order.status = OrderStatus.CANCELLED
@@ -108,6 +114,16 @@ def transition_order(actor, order_id, target):
     order = _lock_order(order_id)
     if target not in NEXT_STATUS.values() or NEXT_STATUS.get(order.status) != target:
         raise AppError("invalid_transition", "This status change is not allowed.")
+    if (
+        order.payment_method == PaymentMethod.UNITED_PAYMENT
+        and not Payment.objects.filter(
+            order=order, status=PaymentStatus.APPROVED
+        ).exists()
+    ):
+        raise AppError(
+            "payment_required",
+            "This historical online order has no recorded payment approval.",
+        )
     order.status = target
     order.save(update_fields=["status", "updated_at"])
     return order
@@ -116,6 +132,7 @@ def transition_order(actor, order_id, target):
 def list_customer_orders(user):
     return (
         Order.objects.filter(user=user)
+        .select_related("payment")
         .prefetch_related("items")
         .order_by("-created_at", "-id")
     )

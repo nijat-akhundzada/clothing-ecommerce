@@ -1,7 +1,7 @@
 from django.contrib import admin
-from unfold.admin import ModelAdmin
+from unfold.admin import ModelAdmin, TabularInline
 
-from .models import Category, Product, Variant
+from .models import Category, Product, ProductImage, Variant
 from .services import save_category, save_product, save_variant
 
 
@@ -20,7 +20,7 @@ class CatalogAdmin(ModelAdmin):
 class CategoryAdmin(CatalogAdmin):
     parent_field = None
     save_catalog_object = staticmethod(save_category)
-    list_display = ("name", "slug", "is_active")
+    list_display = ("name", "slug", "is_active", "is_featured")
     search_fields = ("name", "slug")
     list_filter = ("is_active",)
 
@@ -30,14 +30,21 @@ class CategoryAdmin(CatalogAdmin):
         )
 
 
+class ProductImageInline(TabularInline):
+    model = ProductImage
+    fields = ("image", "alt_text", "position")
+    extra = 0
+
+
 @admin.register(Product)
 class ProductAdmin(CatalogAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
     parent_field = "category"
+    inlines = (ProductImageInline,)
     save_catalog_object = staticmethod(save_product)
-    list_display = ("name", "category", "is_active")
+    list_display = ("name", "category", "is_active", "is_featured")
     search_fields = ("name", "slug")
     list_filter = ("category", "is_active")
     list_select_related = ("category",)
