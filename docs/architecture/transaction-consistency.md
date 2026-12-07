@@ -93,4 +93,4 @@ The concurrency tests use real threads, a barrier so both requests start togethe
 
 - There is no idempotency key on the checkout endpoint. Double submission is handled by the cart lock: the second request finds an empty cart.
 - Customers can cancel only `PENDING` orders; this is a business rule, not a technical limit.
-- There are no payments, so cancellation restores stock but does not refund.
+- Payment is offline, so cancellation restores stock and no refund is processed.
