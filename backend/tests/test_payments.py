@@ -488,3 +488,173 @@ def test_reconciliation_admin_action_requires_permission(
     assert Payment.objects.get(order=order).status == PaymentStatus.APPROVED
     change = reverse("admin:payments_payment_change", args=[order.payment.pk])
     assert client.post(change, {"status": "FAILED"}).status_code == 403
+
+
+def test_reusing_online_checkout_key_with_offline_method_conflicts(
+    db, provider_config, api, customer, variants, recipient, settings
+):
+    key = uuid4()
+    order = online_order(customer, variants, recipient, key)
+    set_item(customer, variants[0].pk, 2)
+    settings.UNITED_PAYMENT = None
+    path = "/api/v1/orders/checkout/"
+
+    for method in ({}, {"payment_method": "offline"}):
+        response = api.post(
+            path, {**recipient, **method, "checkout_key": str(key)}, format="json"
+        )
+        assert response.status_code == 409
+        assert response.json()["code"] == "checkout_key_conflict"
+    replay = api.post(
+        path,
+        {
+            **recipient,
+            "payment_method": "united_payment",
+            "checkout_key": str(key),
+        },
+        format="json",
+    )
+    assert replay.status_code == 201
+    assert replay.json()["id"] == order.pk
+    assert (
+        api.post(
+            path, {**recipient, "checkout_key": str(uuid4())}, format="json"
+        ).status_code
+        == 400
+    )
+    assert Order.objects.count() == Payment.objects.count() == 1
+    assert CartItem.objects.get().quantity == 2
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+def test_authentication_failure_reopens_only_unsent_checkout(
+    db, provider_config, api, customer, variants, recipient
+):
+    order = online_order(customer, variants, recipient)
+    payment = order.payment
+    path = f"/api/v1/orders/{order.pk}/payment/"
+    with patch.object(UnitedPayment, "_post", side_effect=ProviderError) as post:
+        response = api.post(path)
+        assert response.status_code == 503
+        assert response.json()["code"] == "payment_provider_unavailable"
+        post.assert_called_once_with(
+            "/auth/",
+            {
+                "email": provider_config.email,
+                "password": provider_config.password,
+            },
+        )
+    payment.refresh_from_db()
+    assert payment.status == PaymentStatus.NEW
+    assert not payment.transaction_id and not payment.checkout_url
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+    reply = {
+        **provider_status(payment, status="CREATED"),
+        "url": "https://checkout.example/session",
+    }
+    with patch.object(
+        UnitedPayment, "_post", side_effect=[{"token": "mock-token"}, reply]
+    ) as post:
+        assert api.post(path).json()["status"] == "PENDING"
+        assert api.post(path).json()["status"] == "PENDING"
+        assert post.call_count == 2
+
+
+@pytest.mark.django_db(transaction=True)
+def test_interrupted_checkout_recovers_by_verification_without_resending(
+    provider_config, customer, variants, recipient
+):
+    order = online_order(customer, variants, recipient)
+
+    class WorkerInterrupted(BaseException):
+        pass
+
+    with patch.object(UnitedPayment, "checkout", side_effect=WorkerInterrupted) as send:
+        with pytest.raises(WorkerInterrupted):
+            start_payment(customer, order.pk)
+        assert start_payment(customer, order.pk).status == PaymentStatus.STARTING
+        with patch.object(UnitedPayment, "status", side_effect=ProviderError):
+            assert (
+                reconcile_payment(order.pk, user=customer).status
+                == PaymentStatus.STARTING
+            )
+        assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+        with patch.object(
+            UnitedPayment,
+            "status",
+            return_value=(9075, PaymentStatus.APPROVED, "APPROVED"),
+        ):
+            assert (
+                reconcile_payment(order.pk, user=customer).status
+                == PaymentStatus.APPROVED
+            )
+        assert start_payment(customer, order.pk).status == PaymentStatus.APPROVED
+        send.assert_called_once()
+    assert Payment.objects.get(order=order).transaction_id == 9075
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_decline_reconciliation_restores_stock_once(
+    provider_config, customer, variants, recipient
+):
+    from threading import Barrier
+
+    order = online_order(customer, variants, recipient)
+    with patch.object(UnitedPayment, "checkout", side_effect=ProviderError) as send:
+        assert start_payment(customer, order.pk).status == PaymentStatus.UNKNOWN
+        both_read_status = Barrier(2)
+
+        def declined(payment):
+            assert connection.get_autocommit()
+            both_read_status.wait(timeout=5)
+            return 9075, PaymentStatus.DECLINED, "DECLINED"
+
+        with patch.object(UnitedPayment, "status", side_effect=declined):
+            outcomes = race(
+                lambda: reconcile_payment(order.pk, user=customer),
+                lambda: reconcile_payment(order.pk, user=customer),
+            )
+        assert [payment.status for payment in outcomes] == [PaymentStatus.DECLINED] * 2
+        assert start_payment(customer, order.pk).status == PaymentStatus.DECLINED
+        send.assert_called_once()
+    assert Order.objects.get(pk=order.pk).status == OrderStatus.CANCELLED
+    assert Payment.objects.count() == 1
+    assert Stock.objects.get(variant=variants[0]).quantity == 1
+
+
+def test_payment_return_requires_owner_to_authenticate_again(
+    db, provider_config, customer, other_customer, variants, recipient
+):
+    from rest_framework.test import APIClient
+
+    order = online_order(customer, variants, recipient)
+    password = "test-only-recovery-password"
+    for user in (customer, other_customer):
+        user.set_password(password)
+        user.save(update_fields=["password"])
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ):
+        start_payment(customer, order.pk)
+    path = f"/api/v1/orders/{order.pk}/payment/verify/"
+    browser = APIClient()
+    with patch.object(
+        UnitedPayment, "status", return_value=(9075, PaymentStatus.APPROVED, "APPROVED")
+    ) as verify:
+        assert browser.post(path).status_code == 401
+        token_url = "/api/v1/auth/token/"
+        for user, expected_status in ((other_customer, 404), (customer, 200)):
+            token = browser.post(
+                token_url,
+                {"username": user.username, "password": password},
+                format="json",
+            ).json()["access"]
+            browser.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+            assert browser.post(path).status_code == expected_status
+        verify.assert_called_once()
+    assert Payment.objects.get(order=order).status == PaymentStatus.APPROVED

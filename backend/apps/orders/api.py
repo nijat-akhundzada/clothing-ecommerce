@@ -29,8 +29,9 @@ class RecipientSerializer(StrictSerializer):
     checkout_key = serializers.UUIDField(required=False)
 
     def validate(self, attrs):
-        if (attrs["payment_method"] == PaymentMethod.UNITED_PAYMENT) != (
-            "checkout_key" in attrs
+        if (
+            attrs["payment_method"] == PaymentMethod.UNITED_PAYMENT
+            and "checkout_key" not in attrs
         ):
             raise serializers.ValidationError(
                 {"checkout_key": "Provide a checkout key for online payment only."}

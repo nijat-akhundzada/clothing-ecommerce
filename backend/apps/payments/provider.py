@@ -14,6 +14,10 @@ class ProviderError(Exception):
     pass
 
 
+class CheckoutAuthenticationError(ProviderError):
+    """Provider authentication failed before any checkout request was sent."""
+
+
 def provider_amount(amount, multiplier):
     units = amount * multiplier
     if (
@@ -127,6 +131,12 @@ class UnitedPayment:
         return token
 
     def checkout(self, payment):
+        try:
+            token = self.authenticate()
+        except ProviderError:
+            raise CheckoutAuthenticationError(
+                "Could not authenticate with the payment provider."
+            ) from None
         base = f"{self.config.return_origin}/payments/{payment.order_id}"
         response = self._post(
             "/transactions/checkout",
@@ -138,7 +148,7 @@ class UnitedPayment:
                 "cancelUrl": f"{base}/cancel",
                 "declineUrl": f"{base}/failure",
             },
-            self.authenticate(),
+            token,
         )
         tx_id = _validate_identity(response, payment)
         url = response.get("url")

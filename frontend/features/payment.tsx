@@ -9,13 +9,13 @@ import { useAuth } from "@/lib/auth";
 import { useResource } from "@/lib/use-resource";
 
 export const paymentLabels: Record<PaymentStatus, string> = {
-  NEW: "Awaiting payment", STARTING: "Preparing checkout", PENDING: "Payment pending",
+  NEW: "Awaiting payment", STARTING: "Awaiting verification", PENDING: "Payment pending",
   UNKNOWN: "Awaiting verification", APPROVED: "Payment confirmed",
   DECLINED: "Payment declined", CANCELLED: "Payment cancelled", FAILED: "Payment failed",
 };
 
 const returnHeadings: Record<string, string> = {
-  success: "Payment return", cancel: "Checkout cancelled", failure: "Checkout unsuccessful",
+  success: "Payment return", cancel: "Returned from cancelled checkout", failure: "Returned from unsuccessful checkout",
   pending: "Online payment",
 };
 
@@ -23,7 +23,8 @@ export function PaymentPage({ id, result }: { id: string; result: string }) {
   const { api } = useAuth();
   const path = `/orders/${encodeURIComponent(id)}/payment/`;
   const load = useCallback(() => api<Payment>(path), [api, path]);
-  const { data, error, loading } = useResource(load);
+  const [revision, setRevision] = useState(0);
+  const { data, error, loading } = useResource(load, revision);
   const [updated, setUpdated] = useState<Payment | null>(null);
   const [failure, setFailure] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -39,6 +40,8 @@ export function PaymentPage({ id, result }: { id: string; result: string }) {
       if (!verify && next.checkout_url) window.location.assign(next.checkout_url);
     } catch (requestError) {
       setFailure(requestError);
+      setUpdated(null);
+      setRevision((value) => value + 1);
     } finally {
       setBusy(false);
     }
@@ -49,6 +52,7 @@ export function PaymentPage({ id, result }: { id: string; result: string }) {
     <h1>{returnHeadings[result] ?? returnHeadings.pending}</h1>
     {loading && <p role="status">Loading your payment…</p>}
     <ErrorNotice error={error ?? failure} />
+    {result !== "pending" && <p className="muted">Your order reflects the payment status verified by United Payment.</p>}
     {payment && <>
       <p role="status" className="payment-state">{paymentLabels[payment.status]} · {money(payment.amount)}</p>
       {payment.status === "NEW" && <button type="button" className="button" disabled={busy} onClick={() => void act(false)}>Open secure checkout ↗</button>}

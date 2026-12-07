@@ -27,12 +27,12 @@ def checkout(
 ):
     from apps.payments.services import create_payment, require_provider
 
-    if payment_method == PaymentMethod.UNITED_PAYMENT:
-        require_provider()
-        if checkout_key is None:
-            raise AppError(
-                "validation_error", "Online checkout requires a checkout key.", 400
-            )
+    if payment_method not in PaymentMethod.values:
+        raise AppError("validation_error", "Choose a supported payment method.", 400)
+    if payment_method == PaymentMethod.UNITED_PAYMENT and checkout_key is None:
+        raise AppError(
+            "validation_error", "Online checkout requires a checkout key.", 400
+        )
     get_or_create_cart(user)
     with transaction.atomic():
         cart = lock_cart(user)
@@ -41,15 +41,23 @@ def checkout(
                 user=user, checkout_key=checkout_key
             ).first()
             if existing:
-                if any(
-                    getattr(existing, field) != value
-                    for field, value in recipient.items()
+                if existing.payment_method != payment_method or any(
+                    getattr(existing, field) != recipient[field]
+                    for field in ("recipient_name", "phone", "address")
                 ):
                     raise AppError(
                         "checkout_key_conflict",
                         "This key already belongs to another checkout request.",
                     )
                 return existing
+            if payment_method == PaymentMethod.OFFLINE:
+                raise AppError(
+                    "validation_error",
+                    "Provide a checkout key for online payment only.",
+                    400,
+                )
+        if payment_method == PaymentMethod.UNITED_PAYMENT:
+            require_provider()
         quantities = dict(read_locked_items(cart))
         if not quantities:
             raise AppError("empty_cart", "Your cart is empty.")

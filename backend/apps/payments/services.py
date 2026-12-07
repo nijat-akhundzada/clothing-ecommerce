@@ -4,7 +4,12 @@ from django.db import IntegrityError, transaction
 from common.errors import AppError
 
 from .models import UNRESOLVED, UNSUCCESSFUL, Payment, PaymentStatus
-from .provider import ProviderError, UnitedPayment, provider_amount
+from .provider import (
+    CheckoutAuthenticationError,
+    ProviderError,
+    UnitedPayment,
+    provider_amount,
+)
 
 
 def require_provider():
@@ -56,13 +61,13 @@ def _claim_start(order_id):
 
 
 @transaction.atomic
-def _save_start(order_id, result):
+def _save_start(order_id, result, *, failure_status=PaymentStatus.UNKNOWN):
     _, payment = _lock_rows(order_id)
     if payment.status not in UNRESOLVED:
         return payment
     if result is None:
         if payment.status == PaymentStatus.STARTING:
-            payment.status = PaymentStatus.UNKNOWN
+            payment.status = failure_status
             payment.save(update_fields=["status", "updated_at"])
         return payment
     tx_id, url = result
@@ -86,6 +91,13 @@ def start_payment(user, order_id):
     try:
         result = provider.checkout(payment)
         return _save_start(order_id, result)
+    except CheckoutAuthenticationError:
+        _save_start(order_id, None, failure_status=PaymentStatus.NEW)
+        raise AppError(
+            "payment_provider_unavailable",
+            "Could not connect to the payment provider. You can try opening checkout again.",
+            503,
+        ) from None
     except (ProviderError, IntegrityError):
         return _save_start(order_id, None)
 
