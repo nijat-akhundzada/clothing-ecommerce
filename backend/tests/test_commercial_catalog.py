@@ -130,3 +130,36 @@ def test_cart_post_adds_quantity_without_reserving_stock(api, variants):
     line = api.get("/api/v1/cart/").json()["items"][0]
     assert (line["quantity"], line["available"]) == (3, False)
     assert Stock.objects.get(variant=variant).quantity == 1
+
+
+def test_expanded_demo_preserves_existing_stock_and_orders(
+    settings, tmp_path, customer, recipient
+):
+    from django.core.management import call_command
+    from django.core.management.base import CommandError
+
+    from apps.cart.services import set_item
+    from apps.catalog.models import Variant
+    from apps.inventory.models import Stock
+    from apps.orders.models import Order
+    from apps.orders.services import checkout
+
+    settings.MEDIA_ROOT = tmp_path
+    settings.DEBUG = False
+    with pytest.raises(CommandError, match="requires DJANGO_DEBUG"):
+        call_command("seed_demo", expanded=True)
+    settings.DEBUG = True
+    call_command("seed_demo", expanded=True, commercial_gallery=True)
+    assert Product.objects.count() == 24
+    assert Product.objects.filter(image="").count() == 0
+    assert len(list(tmp_path.glob("products/*.webp"))) == 26
+    variant = Variant.objects.get(product__slug="demo-oxford-pocket-shirt", size="M")
+    set_item(customer, variant.pk, 1)
+    original = checkout(customer, recipient)
+    before = Stock.objects.get(variant=variant).quantity
+
+    call_command("seed_demo", expanded=True, commercial_gallery=True)
+    assert Product.objects.count() == 24
+    assert len(list(tmp_path.glob("products/*.webp"))) == 26
+    assert Stock.objects.get(variant=variant).quantity == before
+    assert Order.objects.get(pk=original.pk).items.get().quantity == 1
