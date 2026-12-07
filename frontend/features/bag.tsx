@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useRef, useState } from "react";
 
 import { Empty, ErrorNotice } from "@/components/shop";
-import { ApiError, json, money, request, type Cart, type Order, type Payment, type Recipient } from "@/lib/api";
+import { ApiError, json, money, request, type Cart, type Order, type Recipient } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useResource } from "@/lib/use-resource";
 
@@ -112,11 +112,6 @@ export function Checkout() {
         ...(method === "united_payment" ? { checkout_key: checkoutKey.current ??= crypto.randomUUID() } : {}),
       }));
       if (order.payment_method === "united_payment") {
-        const payment = await api<Payment>(`/orders/${order.id}/payment/`, json("POST")).catch(() => null);
-        if (payment?.checkout_url) {
-          window.location.assign(payment.checkout_url);
-          return;
-        }
         router.replace(`/payments/${order.id}/pending`);
       } else {
         router.replace(`/orders/${order.id}`);

@@ -21,6 +21,11 @@ const returnHeadings: Record<string, string> = {
 };
 
 // Keep the provider payload only in memory during the client-side sign-in round trip.
+const POLL_INTERVAL = 5_000;
+const POLL_DURATION = 3 * 60_000;
+const unresolved: PaymentStatus[] = ["STARTING", "PENDING", "UNKNOWN"];
+const unsuccessful: PaymentStatus[] = ["CANCELLED", "DECLINED", "FAILED"];
+
 const MAX_UP_LENGTH = 10924;
 let pendingReturn: { pathname: string; up: string; expires: number } | undefined;
 
@@ -55,6 +60,7 @@ export function PaymentReturn({ id, result }: { id: string; result: string }) {
 
 function PaymentPage({ id, result }: { id: string; result: string }) {
   const { api } = useAuth();
+  const router = useRouter();
   const path = `/orders/${encodeURIComponent(id)}/payment/`;
   const pathname = usePathname();
   const [revision, setRevision] = useState(0);
@@ -76,43 +82,104 @@ function PaymentPage({ id, result }: { id: string; result: string }) {
   const [updated, setUpdated] = useState<Payment | null>(null);
   const [failure, setFailure] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [gatewayOpened, setGatewayOpened] = useState(false);
+  const [pollExpired, setPollExpired] = useState(false);
+  const inFlight = useRef(false);
   const payment = updated ?? data;
+  const status = payment?.status;
+  const waitingForResult = status !== undefined && unresolved.includes(status);
+  const shouldPoll = result === "pending" && waitingForResult;
 
-  async function act(verify: boolean) {
-    if (busy) return;
+  const verify = useCallback(async (signal?: AbortSignal) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setFailure(null);
     try {
-      const next = await api<Payment>(verify ? `${path}verify/` : path, json("POST"));
-      setUpdated(next);
-      if (!verify && next.checkout_url) window.location.assign(next.checkout_url);
+      const next = await api<Payment>(`${path}poll/`, { ...json("POST"), signal });
+      if (!signal?.aborted) setUpdated(next);
+    } catch (requestError) {
+      if (!signal?.aborted) setFailure(requestError);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }, [api, path]);
+
+  useEffect(() => {
+    if (!shouldPoll) return;
+    const controller = new AbortController();
+    const deadline = performance.now() + POLL_DURATION;
+    const nextCheck = window.setInterval(() => {
+      if (!controller.signal.aborted && performance.now() < deadline) {
+        void verify(AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]));
+      }
+    }, POLL_INTERVAL);
+    const expiry = window.setTimeout(() => {
+      setPollExpired(true);
+      window.clearInterval(nextCheck);
+      controller.abort();
+    }, POLL_DURATION);
+
+    return () => {
+      controller.abort();
+      window.clearInterval(nextCheck);
+      window.clearTimeout(expiry);
+    };
+  }, [shouldPoll, verify]);
+
+  useEffect(() => {
+    if (result !== "pending" || !status) return;
+    if (status === "APPROVED") router.replace(`/payments/${id}/success`);
+    else if (unsuccessful.includes(status)) router.replace(`/payments/${id}/failure`);
+  }, [id, result, router, status]);
+
+  async function prepare() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setFailure(null);
+    try {
+      setUpdated(await api<Payment>(path, json("POST")));
+      setPollExpired(false);
     } catch (requestError) {
       setFailure(requestError);
       setUpdated(null);
       setRevision((value) => value + 1);
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
 
+  const heading = status === "APPROVED" ? "Payment confirmed"
+    : status && unsuccessful.includes(status) ? "Payment unsuccessful"
+      : result === "pending" && shouldPoll ? "Checking your payment"
+        : returnHeadings[result] ?? returnHeadings.pending;
+
   return <section className="payment-panel">
     <Link className="back-link" href={`/orders/${id}`}>← View order</Link>
-    <h1>{returnHeadings[result] ?? returnHeadings.pending}</h1>
+    <h1>{heading}</h1>
     {loading && <p role="status">Loading your payment…</p>}
     <ErrorNotice error={error ?? failure} />
-    {Boolean(error) && result !== "pending" && <button type="button" className="button secondary"
+    {Boolean(error) && <button type="button" className="button secondary"
       onClick={() => setRevision((value) => value + 1)}>View saved payment status</button>}
-    {result !== "pending" && <p className="muted">Your order reflects the payment status verified by United Payment.</p>}
     {payment && <>
       <p role="status" className="payment-state">{paymentLabels[payment.status]} · {money(payment.amount)}</p>
-      {payment.status === "NEW" && <button type="button" className="button" disabled={busy} onClick={() => void act(false)}>Open secure checkout ↗</button>}
-      {["STARTING", "PENDING", "UNKNOWN"].includes(payment.status) && <div className="payment-actions">
-        <p>Check your payment with United Payment before taking any further action.</p>
-        <button type="button" className="button" disabled={busy} onClick={() => void act(true)}>{busy ? "Checking…" : "Verify payment"}</button>
-        {result === "pending" && payment.checkout_url && <a className="text-link" href={payment.checkout_url}>Resume secure checkout ↗</a>}
+      {status === "NEW" && <div className="payment-actions">
+        <p>Prepare a secure checkout link for this order.</p>
+        <button type="button" className="button" disabled={busy} onClick={() => void prepare()}>{busy ? "Preparing…" : "Prepare secure checkout"}</button>
       </div>}
-      {payment.status === "APPROVED" && <Link className="button" href={`/orders/${id}`}>View confirmed payment</Link>}
-      {["CANCELLED", "DECLINED", "FAILED"].includes(payment.status) && <Link className="button secondary" href="/products">Continue shopping</Link>}
+      {waitingForResult && <div className="payment-actions">
+        {payment.checkout_url && <a className="button" href={payment.checkout_url} target="_blank" rel="noopener noreferrer"
+          onClick={() => setGatewayOpened(true)}>{gatewayOpened ? "Reopen secure checkout" : "Open secure checkout"} ↗</a>}
+        {shouldPoll && !pollExpired && <p role="status">Keep this tab open. We’ll check your payment every few seconds.</p>}
+        {shouldPoll && pollExpired && <p role="status">Automatic checks have paused. You can check again or return to your order later.</p>}
+        {!shouldPoll && <p>{payment.checkout_url ? "The payment gateway opens in a new tab." : "Check with United Payment to recover the current status of your order."}</p>}
+        <button type="button" className="button secondary" disabled={busy} onClick={() => void verify()}>{busy ? "Checking…" : "Verify payment"}</button>
+      </div>}
+      {status === "APPROVED" && <Link className="button" href={`/orders/${id}`}>View confirmed payment</Link>}
+      {status && unsuccessful.includes(status) && <Link className="button secondary" href="/products">Continue shopping</Link>}
     </>}
   </section>;
 }
