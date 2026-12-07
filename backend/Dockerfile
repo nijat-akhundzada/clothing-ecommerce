@@ -13,7 +13,10 @@ WORKDIR /app
 
 COPY --from=uv_bin /uv /uvx /usr/local/bin/
 
-RUN groupadd --system --gid 10001 appuser \
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 appuser \
     && useradd --system --uid 10001 --gid appuser --home-dir /app --shell /sbin/nologin appuser
 
 COPY pyproject.toml uv.lock ./
