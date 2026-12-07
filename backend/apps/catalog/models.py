@@ -38,6 +38,9 @@ class Category(Timestamped):
     slug = models.SlugField(max_length=120, unique=True)
     is_active = models.BooleanField(default=True)
 
+    is_featured = models.BooleanField(default=False)
+    collection_message = models.CharField(max_length=180, blank=True)
+
     class Meta:
         verbose_name_plural = "categories"
 
@@ -52,6 +55,7 @@ class Product(Timestamped):
     name = models.CharField(max_length=160)
     slug = models.SlugField(max_length=180, unique=True)
     description = models.TextField()
+    is_featured = models.BooleanField(default=False)
     image = models.ImageField(
         upload_to=product_image_path, validators=[validate_image], blank=True
     )
@@ -116,3 +120,29 @@ class Variant(Timestamped):
             ).exists()
         ):
             raise ValidationError({"product": "The product is fixed after creation."})
+
+
+class ProductImage(Timestamped):
+    product = models.ForeignKey(
+        Product, on_delete=models.CASCADE, related_name="images"
+    )
+    image = models.ImageField(upload_to=product_image_path, validators=[validate_image])
+    alt_text = models.CharField(max_length=160, blank=True)
+    position = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ("position", "id")
+
+
+class Wish(Timestamped):
+    user = models.ForeignKey("identity.User", on_delete=models.CASCADE)
+    product = models.ForeignKey(
+        Product, on_delete=models.CASCADE, related_name="wishes"
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "product"), name="unique_customer_wishlist_product"
+            ),
+        ]

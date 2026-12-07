@@ -5,11 +5,17 @@ from django.core.files import File
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
-from apps.catalog.models import Category, Product, Variant
+from apps.catalog.models import Category, Product, ProductImage, Variant
 from apps.catalog.services import create_variant, save_category, save_product
 from apps.inventory.services import adjust_stock
 
 DEMO_IMAGES = Path(__file__).resolve().parents[2] / "demo_images"
+
+FEATURED_PRODUCTS = {"studio-cotton-tee", "straight-pleat-trouser", "utility-overshirt"}
+GALLERIES = {
+    "studio-cotton-tee": "Cotton jersey and ribbed neckline",
+    "utility-overshirt": "Twill pocket and stitching",
+}
 
 PRODUCTS = (
     (
@@ -84,13 +90,23 @@ class Command(BaseCommand):
         "Create demonstration products and initialize stock for newly created variants."
     )
 
+    def add_arguments(self, parser):
+        parser.add_argument("--commercial-gallery", action="store_true")
+
     def handle(self, *args, **options):
         created = 0
         for category_name, category_slug, name, slug, description, variants in PRODUCTS:
             category = Category.objects.filter(slug=category_slug).first()
             if category is None:
                 category = save_category(
-                    Category(name=category_name, slug=category_slug)
+                    Category(
+                        name=category_name,
+                        slug=category_slug,
+                        is_featured=category_slug == "outerwear",
+                        collection_message="Layers for changing weather"
+                        if category_slug == "outerwear"
+                        else "",
+                    )
                 )
             product = Product.objects.filter(slug=slug).first()
             if product is None:
@@ -102,9 +118,24 @@ class Command(BaseCommand):
                             name=name,
                             slug=slug,
                             description=description,
+                            is_featured=slug in FEATURED_PRODUCTS,
                             image=File(image, name=image_path.name),
                         )
                     )
+            if (
+                options["commercial_gallery"]
+                and slug in GALLERIES
+                and not product.images.exists()
+            ):
+                image_path = DEMO_IMAGES / f"{slug}-detail.webp"
+                with image_path.open("rb") as image:
+                    gallery_image = ProductImage(
+                        product=product,
+                        image=File(image, name=image_path.name),
+                        alt_text=GALLERIES[slug],
+                    )
+                    gallery_image.full_clean()
+                    gallery_image.save()
             for size, color, price, quantity in variants:
                 if Variant.objects.filter(
                     product=product, size=size, color=color
