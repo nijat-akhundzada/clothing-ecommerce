@@ -230,7 +230,7 @@ class UnitedPayment:
             extra={
                 "event": "payment_provider_checkout_origin",
                 "order_id": payment.order_id,
-                "checkout_origin": origin if allowed else None,
+                "checkout_origin": origin,
                 "origin_validation": "allowed"
                 if allowed
                 else "unlisted"
