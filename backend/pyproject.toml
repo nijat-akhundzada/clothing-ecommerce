@@ -10,7 +10,7 @@ dependencies = [
   "django-unfold>=0.60,<1",
   "drf-spectacular>=0.28,<1",
   "psycopg[binary]>=3.2,<4",
-  "pillow>=11,<13",
+  "pillow>=13.0.0,<14",
 ]
 
 [dependency-groups]

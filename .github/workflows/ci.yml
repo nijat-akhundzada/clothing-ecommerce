@@ -153,8 +153,8 @@ jobs:
           push: false
           load: true
           tags: clothing-backend:ci
-          cache-from: type=gha,scope=backend
-          cache-to: type=gha,scope=backend,mode=max
+          pull: true
+          no-cache: true
 
       - name: Build frontend container image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -166,8 +166,8 @@ jobs:
           tags: clothing-frontend:ci
           build-args: |
             NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1
-          cache-from: type=gha,scope=frontend
-          cache-to: type=gha,scope=frontend,mode=max
+          pull: true
+          no-cache: true
 
   # Semgrep SAST policy:
   # - Rulesets: p/python, p/django, p/javascript, p/typescript, p/react, p/secrets, p/dockerfile
@@ -235,7 +235,8 @@ jobs:
           push: false
           load: true
           tags: clothing-backend:ci
-          cache-from: type=gha,scope=backend
+          pull: true
+          no-cache: true
 
       - name: Build frontend image for scanning
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -247,7 +248,8 @@ jobs:
           tags: clothing-frontend:ci
           build-args: |
             NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1
-          cache-from: type=gha,scope=frontend
+          pull: true
+          no-cache: true
 
       - name: Scan backend image with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
