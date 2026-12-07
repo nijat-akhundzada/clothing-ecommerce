@@ -103,10 +103,15 @@ def start_payment(user, order_id):
 
 
 @transaction.atomic
-def _record_verification(order_id, result):
+def _record_verification(order_id, result, *, expected_transaction=None):
     from apps.orders.services import cancel_locked_order
 
     order, payment = _lock_rows(order_id)
+    if expected_transaction is not None and payment.transaction_id not in (
+        None,
+        expected_transaction,
+    ):
+        raise _return_mismatch()
     if payment.status not in UNRESOLVED:
         return payment
     tx_id, status, provider_status = result
@@ -131,15 +136,43 @@ def _record_verification(order_id, result):
 
 
 def reconcile_payment(order_id, *, user=None):
+    return _reconcile(payment_for_order(order_id, user))
+
+
+def reconcile_browser_return(user, order_id, encoded):
+    from .returns import decode_return
+
     payment = payment_for_order(order_id, user)
+    merchant_id, transaction_id = decode_return(encoded)
+    if merchant_id != payment.merchant_id or (
+        payment.transaction_id is not None and payment.transaction_id != transaction_id
+    ):
+        raise _return_mismatch()
+    if payment.transaction_id is None and payment.status not in UNRESOLVED:
+        raise _return_mismatch()
+    return _reconcile(payment, expected_transaction=transaction_id)
+
+
+def _return_mismatch():
+    return AppError(
+        "payment_return_mismatch", "Payment return does not match this order."
+    )
+
+
+def _reconcile(payment, *, expected_transaction=None):
+    order_id = payment.order_id
     if payment.status not in UNRESOLVED:
         return payment
     provider = UnitedPayment(require_provider())
     try:
         result = provider.status(payment)
-        return _record_verification(order_id, result)
+        if expected_transaction is not None and result[0] != expected_transaction:
+            raise _return_mismatch()
+        return _record_verification(
+            order_id, result, expected_transaction=expected_transaction
+        )
     except (ProviderError, IntegrityError):
-        return payment_for_order(order_id, user)
+        return payment_for_order(order_id)
 
 
 def guard_fulfillment(order):

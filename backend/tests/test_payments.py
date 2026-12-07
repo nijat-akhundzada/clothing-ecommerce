@@ -658,3 +658,271 @@ def test_payment_return_requires_owner_to_authenticate_again(
             assert browser.post(path).status_code == expected_status
         verify.assert_called_once()
     assert Payment.objects.get(order=order).status == PaymentStatus.APPROVED
+
+
+def encode_browser_return(payment, **changes):
+    from base64 import urlsafe_b64encode
+
+    payload = {
+        "OrderId": str(payment.merchant_id),
+        "Transaction": 9075,
+        "Status": "APPROVED",
+        "BankTransaction": "test-bank-ref",
+        "CardMask": "000000******0000",
+        "CardUID": "test-card-ref",
+        "BankSessionId": "test-session",
+        "BankOrderId": "test-bank-order",
+        **changes,
+    }
+    return urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+
+
+def test_browser_return_requires_owner_and_uses_provider_status(
+    db, provider_config, api, customer, other_customer, variants, recipient
+):
+    from rest_framework.test import APIClient
+
+    order = online_order(customer, variants, recipient)
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ):
+        start_payment(customer, order.pk)
+    path = f"/api/v1/orders/{order.pk}/payment/return/"
+    body = {"up": encode_browser_return(order.payment)}
+    with patch.object(
+        UnitedPayment, "status", return_value=(9075, PaymentStatus.DECLINED, "DECLINED")
+    ) as verify:
+        assert APIClient().post(path, body, format="json").status_code == 401
+        api.force_authenticate(other_customer)
+        assert api.post(path, body, format="json").status_code == 404
+        verify.assert_not_called()
+        api.force_authenticate(customer)
+        for _ in range(2):
+            response = api.post(path, body, format="json")
+            assert response.status_code == 200
+            assert response.json()["status"] == "DECLINED"
+            assert set(response.json()) == {
+                "order_id",
+                "status",
+                "amount",
+                "currency",
+                "checkout_url",
+            }
+        verify.assert_called_once()
+    order.refresh_from_db()
+    assert order.status == OrderStatus.CANCELLED
+    assert Stock.objects.get(variant=variants[0]).quantity == 1
+    assert Payment.objects.get(order=order).provider_status == "DECLINED"
+
+
+@pytest.mark.parametrize(
+    ("changes", "status"),
+    [
+        ({"OrderId": "not-a-uuid"}, 400),
+        ({"OrderId": "e7ed2455-b2e7-4c68-babe-8a68a6041ddc"}, 409),
+        ({"Transaction": True}, 400),
+        ({"Transaction": -1}, 400),
+        ({"Transaction": 9076}, 409),
+        ({"Transaction": 2**63}, 400),
+        ({"Status": ""}, 400),
+        ({"CardUID": {"invalid": True}}, 400),
+    ],
+)
+def test_browser_return_rejects_invalid_or_mismatching_fields(
+    db, provider_config, api, customer, variants, recipient, changes, status
+):
+    order = online_order(customer, variants, recipient)
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ):
+        start_payment(customer, order.pk)
+    with patch.object(UnitedPayment, "status") as verify:
+        response = api.post(
+            f"/api/v1/orders/{order.pk}/payment/return/",
+            {
+                "up": encode_browser_return(order.payment, **changes),
+            },
+            format="json",
+        )
+        assert response.status_code == status
+        verify.assert_not_called()
+    assert Payment.objects.get(order=order).status == PaymentStatus.PENDING
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+def test_browser_return_uses_verified_id_after_interrupted_creation(
+    db, provider_config, api, customer, variants, recipient
+):
+    order = online_order(customer, variants, recipient)
+    with patch.object(UnitedPayment, "checkout", side_effect=ProviderError):
+        start_payment(customer, order.pk)
+    path = f"/api/v1/orders/{order.pk}/payment/return/"
+    with patch.object(
+        UnitedPayment, "status", return_value=(9075, PaymentStatus.APPROVED, "APPROVED")
+    ):
+        response = api.post(
+            path,
+            {"up": encode_browser_return(order.payment, Transaction=9076)},
+            format="json",
+        )
+        assert response.status_code == 409
+        assert Payment.objects.get(order=order).transaction_id is None
+        response = api.post(
+            path,
+            {"up": encode_browser_return(order.payment, Status="FAILED")},
+            format="json",
+        )
+        assert response.status_code == 200
+        assert response.json()["status"] == "APPROVED"
+    assert Payment.objects.get(order=order).transaction_id == 9075
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+def test_return_decoder_rejects_bad_encoding_and_duplicate_keys():
+    from base64 import b64encode
+
+    from apps.payments.returns import MAX_ENCODED_RETURN, decode_return
+
+    for invalid in (
+        "%%%%",
+        "a" * (MAX_ENCODED_RETURN + 1),
+        b64encode(b"\xff").decode(),
+        b64encode(b'{"OrderId":null,"OrderId":null}').decode(),
+        b64encode(b"[]").decode(),
+    ):
+        with pytest.raises(AppError) as error:
+            decode_return(invalid)
+        assert error.value.code == "invalid_payment_return"
+    order_id = uuid4()
+    valid = json.dumps(
+        {
+            "OrderId": str(order_id),
+            "Transaction": "9075",
+            "Status": "APPROVED",
+            "Extra": ">?>?",
+        }
+    )
+    payload = b64encode(valid.encode()).decode()
+    assert decode_return(payload.replace("+", " ")) == (order_id, 9075)
+
+
+@pytest.mark.parametrize(
+    ("debug", "opt_in", "base", "return_origin", "allowed"),
+    [
+        (
+            True,
+            "true",
+            "https://test-vpos.unitedpayment.az/api",
+            "http://localhost:3000",
+            True,
+        ),
+        (
+            True,
+            "true",
+            "https://test-vpos.unitedpayment.az/api",
+            "http://127.0.0.1:3000",
+            True,
+        ),
+        (
+            True,
+            "true",
+            "https://test-vpos.unitedpayment.az/api",
+            "http://[::1]:3000",
+            True,
+        ),
+        (
+            False,
+            "true",
+            "https://test-vpos.unitedpayment.az/api",
+            "http://localhost:3000",
+            False,
+        ),
+        (
+            True,
+            "false",
+            "https://test-vpos.unitedpayment.az/api",
+            "http://localhost:3000",
+            False,
+        ),
+        (
+            True,
+            "true",
+            "https://vpos.unitedpayment.az/api",
+            "http://localhost:3000",
+            False,
+        ),
+        (
+            True,
+            "true",
+            "https://test-vpos.unitedpayment.az/api",
+            "http://localhost.example:3000",
+            False,
+        ),
+        (
+            True,
+            "true",
+            "https://test-vpos.unitedpayment.az/api",
+            "http://localhost:3000/other",
+            False,
+        ),
+        (
+            False,
+            "false",
+            "https://vpos.unitedpayment.az/api",
+            "https://shop.example",
+            True,
+        ),
+        (
+            True,
+            "false",
+            "https://test-vpos.unitedpayment.az/api",
+            "https://localhost:3000",
+            True,
+        ),
+    ],
+)
+def test_loopback_http_requires_explicit_debug_sandbox_opt_in(
+    monkeypatch, debug, opt_in, base, return_origin, allowed
+):
+    from django.core.exceptions import ImproperlyConfigured
+
+    from apps.payments.configuration import load_provider_config
+
+    config = {
+        "ENABLED": "true",
+        "EMAIL": "merchant@example.test",
+        "PASSWORD": "placeholder",
+        "AMOUNT_MULTIPLIER": "100",
+        "HOSTED_ORIGINS": "https://checkout.example",
+        "BASE_URL": base,
+        "ALLOW_LOOPBACK_HTTP": opt_in,
+        "RETURN_ORIGIN": return_origin,
+    }
+    for key, value in config.items():
+        monkeypatch.setenv(f"UNITED_PAYMENT_{key}", value)
+    if allowed:
+        assert load_provider_config(debug=debug).return_origin == return_origin
+    else:
+        with pytest.raises(ImproperlyConfigured):
+            load_provider_config(debug=debug)
+
+
+def test_browser_return_cannot_bind_a_transaction_to_an_unstarted_payment(
+    db, provider_config, api, customer, variants, recipient
+):
+    order = online_order(customer, variants, recipient)
+    with patch.object(UnitedPayment, "status") as verify:
+        response = api.post(
+            f"/api/v1/orders/{order.pk}/payment/return/",
+            {"up": encode_browser_return(order.payment)},
+            format="json",
+        )
+        assert response.status_code == 409
+        verify.assert_not_called()
+    payment = Payment.objects.get(order=order)
+    assert payment.status == PaymentStatus.NEW
+    assert payment.transaction_id is None

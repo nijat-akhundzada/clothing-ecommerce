@@ -37,7 +37,27 @@ class ProviderConfig:
     timeout: float
 
 
-def load_provider_config():
+SANDBOX_ORIGIN = "https://test-vpos.unitedpayment.az"
+
+
+def _valid_return_origin(value, base_url, debug):
+    if https_origin(value) == value and value:
+        return True
+    if not (
+        debug
+        and https_origin(base_url) == SANDBOX_ORIGIN
+        and os.getenv("UNITED_PAYMENT_ALLOW_LOOPBACK_HTTP", "false").lower() == "true"
+    ):
+        return False
+    if not value.startswith("http://"):
+        return False
+    secure_equivalent = "https://" + value[len("http://") :]
+    return https_origin(secure_equivalent) == secure_equivalent and urlsplit(
+        value
+    ).hostname in {"localhost", "127.0.0.1", "::1"}
+
+
+def load_provider_config(*, debug=False):
     enabled = os.getenv("UNITED_PAYMENT_ENABLED", "false").lower()
     if enabled not in ("true", "false"):
         raise ImproperlyConfigured("UNITED_PAYMENT_ENABLED must be true or false.")
@@ -64,13 +84,12 @@ def load_provider_config():
         or not email
         or not password
         or currency != "AZN"
-        or not return_url
-        or https_origin(return_url) != return_url
+        or not _valid_return_origin(return_url, base_url, debug)
         or any(not origin or https_origin(origin) != origin for origin in origins)
         or not (0 < multiplier <= 10**9 and 0 < timeout <= 30)
     ):
         raise ImproperlyConfigured(
-            "United Payment requires credentials, AZN, HTTPS URLs and valid limits."
+            "United Payment requires credentials, AZN, valid URLs and valid limits."
         )
     return ProviderConfig(
         base_url, email, password, multiplier, currency, return_url, origins, timeout

@@ -8,8 +8,6 @@ from django.urls import reverse_lazy
 
 from apps.payments.configuration import load_provider_config
 
-UNITED_PAYMENT = load_provider_config()
-
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
@@ -23,6 +21,7 @@ debug_setting = os.getenv("DJANGO_DEBUG", "true").lower()
 if debug_setting not in {"true", "false"}:
     raise ImproperlyConfigured("DJANGO_DEBUG must be true or false.")
 DEBUG = debug_setting == "true"
+UNITED_PAYMENT = load_provider_config(debug=DEBUG)
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY") or (
     "django-insecure-local-development-only-key-for-clothing" if DEBUG else ""
 )
