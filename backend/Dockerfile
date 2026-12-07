@@ -11,9 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY --from=uv_bin /uv /uvx /usr/local/bin/
-
-# uv installs and runs the locked application without pip or its vendored setuptools.
+# Build-time uv installs the locked environment without pip or its vendored setuptools.
 RUN apt-get update --error-on=any \
     && apt-get upgrade -y --no-install-recommends \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libssl3t64)" ge '3.5.10-1~deb13u1' \
@@ -27,7 +25,8 @@ RUN apt-get update --error-on=any \
     && useradd --system --uid 10001 --gid appuser --home-dir /app --shell /sbin/nologin appuser
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-install-project --no-cache
+RUN --mount=type=bind,from=uv_bin,source=/uv,target=/usr/local/bin/uv \
+    uv sync --locked --no-install-project --no-cache
 
 COPY --chown=appuser:appuser . .
 
@@ -41,4 +40,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=6 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/', timeout=3)" || exit 1
 
-CMD ["sh", "-c", "uv run --no-sync python manage.py migrate --noinput && exec uv run --no-sync python manage.py runserver 0.0.0.0:8000"]
+CMD ["sh", "-c", "python manage.py migrate --noinput && exec python manage.py runserver 0.0.0.0:8000"]

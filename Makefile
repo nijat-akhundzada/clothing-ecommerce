@@ -16,20 +16,20 @@ logs:
 	docker compose logs -f
 
 migrate:
-	docker compose exec backend uv run --no-sync python manage.py migrate --noinput
+	docker compose exec backend python manage.py migrate --noinput
 
 seed:
-	docker compose exec backend uv run --no-sync python manage.py seed_demo
+	docker compose exec backend python manage.py seed_demo
 
 createsuperuser:
-	docker compose exec backend uv run --no-sync python manage.py createsuperuser
+	docker compose exec backend python manage.py createsuperuser
 
 test:
-	docker compose exec backend uv run --no-sync pytest --cov=apps --cov=common --cov-report=term-missing --cov-report=xml
+	docker compose exec backend pytest --cov=apps --cov=common --cov-report=term-missing --cov-report=xml
 
 lint:
-	docker compose exec backend uv run --no-sync ruff check .
-	docker compose exec backend uv run --no-sync ruff format --check .
+	docker compose exec backend ruff check .
+	docker compose exec backend ruff format --check .
 	cd frontend && npm run lint && npm run typecheck
 
 health:
