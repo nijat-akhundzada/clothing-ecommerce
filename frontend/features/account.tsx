@@ -9,7 +9,7 @@ import { json, request } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
 function safeDestination(value: string | null) {
-  return value && /^(?:\/(?:cart|checkout|wishlist)|\/orders(?:\/\d+)?|\/payments\/\d+\/(?:success|cancel|failure|pending)|\/products(?:\/[\w-]+)?)$/.test(value) ? value : "/";
+  return value && /^(?:\/(?:cart|checkout|wishlist)|\/orders(?:\/\d+)?|\/products(?:\/[\w-]+)?)$/.test(value) ? value : "/";
 }
 
 export function AccountForm({ create, next }: { create: boolean; next?: string | string[] }) {

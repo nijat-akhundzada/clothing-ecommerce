@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useCallback, useState } from "react";
 
-import { paymentLabels } from "@/features/payment";
 import { Empty, ErrorNotice, Pagination } from "@/components/shop";
 import { json, money, type Order, type OrderStatus, type Page } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -105,12 +104,15 @@ function OrderInfo({ initial }: { initial: Order }) {
           <h2>Delivery details</h2>
           <p>{order.recipient_name}<br />{order.phone}</p>
           <p className="delivery-address">{order.address}</p>
-          {order.payment_status && <div>
-            <p>{paymentLabels[order.payment_status]}</p>
-            {["NEW", "STARTING", "PENDING", "UNKNOWN"].includes(order.payment_status) &&
-              <Link className="text-link" href={`/payments/${order.id}/pending`}>Manage payment</Link>}
-          </div>}
-          {order.status === "PENDING" && (order.payment_method === "offline" || order.payment_status === "NEW") && (
+          {order.payment_method === "united_payment" && (
+            <p className="muted">
+              Historical online payment · {order.payment_status === "APPROVED" ? "Paid" :
+                order.payment_status === "CANCELLED" ? "Cancelled" :
+                order.payment_status === "DECLINED" ? "Declined" :
+                order.payment_status === "FAILED" ? "Failed" : "Unverified"}
+            </p>
+          )}
+          {order.status === "PENDING" && order.payment_method === "offline" && (
             <button className="button secondary" disabled={pending} onClick={() => void cancel()}>
               {pending ? "Cancelling…" : "Cancel order"}
             </button>

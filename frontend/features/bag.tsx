@@ -3,10 +3,10 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useCallback, useRef, useState } from "react";
+import { type FormEvent, useCallback, useState } from "react";
 
 import { Empty, ErrorNotice } from "@/components/shop";
-import { ApiError, json, money, request, type Cart, type Order, type Recipient } from "@/lib/api";
+import { ApiError, json, money, type Cart, type Order, type Recipient } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useResource } from "@/lib/use-resource";
 
@@ -84,8 +84,6 @@ export function Bag({ compact = false, onNavigate }: { compact?: boolean; onNavi
   );
 }
 
-const loadPaymentOptions = () => request<{ united_payment_enabled: boolean }>("/payments/options/");
-
 export function Checkout() {
   const { api } = useAuth();
   const router = useRouter();
@@ -93,9 +91,6 @@ export function Checkout() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [uncertain, setUncertain] = useState(false);
-  const [method, setMethod] = useState<"offline" | "united_payment">("offline");
-  const options = useResource(loadPaymentOptions);
-  const checkoutKey = useRef<string | null>(null);
   const [recipient, setRecipient] = useState<Recipient>({ recipient_name: "", phone: "", address: "" });
   const load = useCallback(() => api<Cart>("/cart/"), [api]);
   const { data: cart, error: cartError, loading } = useResource(load, revision);
@@ -107,15 +102,8 @@ export function Checkout() {
     setPending(true);
     setError(null);
     try {
-      const order = await api<Order>("/orders/checkout/", json("POST", {
-        ...recipient, payment_method: method,
-        ...(method === "united_payment" ? { checkout_key: checkoutKey.current ??= crypto.randomUUID() } : {}),
-      }));
-      if (order.payment_method === "united_payment") {
-        router.replace(`/payments/${order.id}/pending`);
-      } else {
-        router.replace(`/orders/${order.id}`);
-      }
+      const order = await api<Order>("/orders/checkout/", json("POST", recipient));
+      router.replace(`/orders/${order.id}`);
     } catch (failure) {
       if (failure instanceof ApiError && (failure.status === 0 || failure.status >= 500)) {
         setUncertain(true);
@@ -123,7 +111,6 @@ export function Checkout() {
         setError(failure);
       }
       if (failure instanceof ApiError && failure.status === 409) setRevision((value) => value + 1);
-      if (failure instanceof ApiError && failure.status > 0 && failure.status < 500) checkoutKey.current = null;
       setPending(false);
     }
   }
@@ -157,12 +144,7 @@ export function Checkout() {
             <textarea required maxLength={500} rows={4} autoComplete="shipping street-address" value={recipient.address}
               onChange={(event) => setRecipient({ ...recipient, address: event.target.value })} />
           </label>
-          <fieldset className="payment-options" disabled={pending || uncertain}>
-            <legend>Payment method</legend>
-            <label><input type="radio" name="payment" checked={method === "offline"} onChange={() => setMethod("offline")} /> Pay offline</label>
-            {options.data?.united_payment_enabled && <label><input type="radio" name="payment" checked={method === "united_payment"} onChange={() => setMethod("united_payment")} /> Pay online with United Payment</label>}
-          </fieldset>
-          <button className="button" disabled={!eligible || pending || uncertain}>{pending ? "Placing order…" : method === "united_payment" ? "Continue to payment" : "Place order"}</button>
+          <button className="button" disabled={!eligible || pending || uncertain}>{pending ? "Placing order…" : "Place order"}</button>
         </form>
         <aside className="summary">
           <h2>Order summary</h2>
@@ -170,7 +152,7 @@ export function Checkout() {
             <p className="summary-line" key={item.variant_id}><span>{item.product_name} × {item.quantity}</span><span>{money(item.line_total)}</span></p>
           ))}
           {cart && <div className="summary-total"><span>Estimated total</span><strong>{money(cart.total)}</strong></div>}
-          <p className="muted">{method === "offline" ? "Payment is arranged offline." : "Pay securely on the United Payment checkout page."}</p>
+          <p className="muted">Payment is arranged offline.</p>
         </aside>
       </div>
     </>

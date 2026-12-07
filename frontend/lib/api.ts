@@ -40,15 +40,6 @@ export type Order = Recipient & {
   items: Line[];
 };
 export type PaymentStatus = "NEW" | "STARTING" | "PENDING" | "UNKNOWN" | "APPROVED" | "DECLINED" | "CANCELLED" | "FAILED";
-export type Payment = {
-  order_id: number;
-  order_status: OrderStatus;
-  status: PaymentStatus;
-  transaction_reference: string | null;
-  checkout_url: string | null;
-  amount: string;
-  currency: "AZN";
-};
 export type Credentials = { username: string; password: string; email?: string };
 
 export class ApiError extends Error {
