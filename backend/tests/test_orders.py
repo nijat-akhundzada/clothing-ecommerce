@@ -5,7 +5,7 @@ import pytest
 
 from apps.cart.models import Cart, CartItem
 from apps.cart.services import set_item
-from apps.catalog.services import save_variant
+from apps.catalog.services import save_category, save_product, save_variant
 from apps.inventory.models import Stock
 from apps.orders.models import Order, OrderItem, OrderStatus
 from apps.orders.services import cancel_order, checkout, transition_order
@@ -241,3 +241,38 @@ def test_cancellation_rolls_back_after_partial_restoration(
     assert list(
         Stock.objects.order_by("variant_id").values_list("quantity", flat=True)
     ) == [1, 1]
+
+
+@pytest.mark.parametrize(
+    ("target_path", "save_target"),
+    [
+        pytest.param((), save_variant, id="variant"),
+        pytest.param(("product",), save_product, id="product"),
+        pytest.param(("product", "category"), save_category, id="category"),
+    ],
+)
+def test_checkout_rejects_catalog_deactivated_after_cart_add(
+    db, api, customer, variants, recipient, target_path, save_target
+):
+    variant, _ = variants
+    added = api.put(f"/api/v1/cart/items/{variant.pk}/", {"quantity": 1}, format="json")
+    assert added.status_code == 200
+    assert added.json()["items"][0]["available"] is True
+    cart = Cart.objects.get(user=customer)
+    before = list(cart.items.values_list("pk", "variant_id", "quantity"))
+    stock_before = dict(Stock.objects.values_list("variant_id", "quantity"))
+
+    target = variant
+    for attribute in target_path:
+        target = getattr(target, attribute)
+    target.is_active = False
+    save_target(target)
+
+    response = api.post("/api/v1/orders/checkout/", recipient, format="json")
+    assert response.status_code == 409
+    assert response.json()["code"] == "inactive_variant"
+    assert dict(Stock.objects.values_list("variant_id", "quantity")) == stock_before
+    assert Cart.objects.get(user=customer).pk == cart.pk
+    assert list(cart.items.values_list("pk", "variant_id", "quantity")) == before
+    assert not Order.objects.exists()
+    assert not OrderItem.objects.exists()
