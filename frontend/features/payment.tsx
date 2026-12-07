@@ -25,6 +25,14 @@ const POLL_INTERVAL = 5_000;
 const POLL_DURATION = 3 * 60_000;
 const unresolved: PaymentStatus[] = ["STARTING", "PENDING", "UNKNOWN"];
 const unsuccessful: PaymentStatus[] = ["CANCELLED", "DECLINED", "FAILED"];
+type Outcome = "success" | "failure" | "cancel";
+
+function verifiedOutcome(payment: Payment | null): Outcome | undefined {
+  if (!payment) return;
+  if (payment.status === "APPROVED" && ["CONFIRMED", "SHIPPED", "DELIVERED"].includes(payment.order_status)) return "success";
+  if (payment.status === "CANCELLED") return "cancel";
+  if (unsuccessful.includes(payment.status)) return "failure";
+}
 
 const MAX_UP_LENGTH = 10924;
 let pendingReturn: { pathname: string; up: string; expires: number } | undefined;
@@ -87,7 +95,9 @@ function PaymentPage({ id, result }: { id: string; result: string }) {
   const inFlight = useRef(false);
   const payment = updated ?? data;
   const status = payment?.status;
-  const waitingForResult = status !== undefined && unresolved.includes(status);
+  const outcome = verifiedOutcome(payment);
+  const needsConfirmation = status === "APPROVED" && payment?.order_status === "PENDING";
+  const waitingForResult = status !== undefined && (unresolved.includes(status) || needsConfirmation);
   const shouldPoll = result === "pending" && waitingForResult;
 
   const verify = useCallback(async (signal?: AbortSignal) => {
@@ -129,10 +139,8 @@ function PaymentPage({ id, result }: { id: string; result: string }) {
   }, [shouldPoll, verify]);
 
   useEffect(() => {
-    if (result !== "pending" || !status) return;
-    if (status === "APPROVED") router.replace(`/payments/${id}/success`);
-    else if (unsuccessful.includes(status)) router.replace(`/payments/${id}/failure`);
-  }, [id, result, router, status]);
+    if (outcome && result !== outcome) router.replace(`/payments/${id}/${outcome}`);
+  }, [id, outcome, result, router]);
 
   async function prepare() {
     if (inFlight.current) return;
@@ -152,11 +160,9 @@ function PaymentPage({ id, result }: { id: string; result: string }) {
     }
   }
 
-  const heading = status === "APPROVED" ? "Payment confirmed"
-    : status && unsuccessful.includes(status) ? "Payment unsuccessful"
-      : result === "pending" && shouldPoll ? "Checking your payment"
-        : returnHeadings[result] ?? returnHeadings.pending;
+  if (payment && outcome) return <PaymentOutcome payment={payment} outcome={outcome} />;
 
+  const heading = shouldPoll ? "Checking your payment" : returnHeadings[result] ?? returnHeadings.pending;
   return <section className="payment-panel">
     <Link className="back-link" href={`/orders/${id}`}>← View order</Link>
     <h1>{heading}</h1>
@@ -165,21 +171,55 @@ function PaymentPage({ id, result }: { id: string; result: string }) {
     {Boolean(error) && <button type="button" className="button secondary"
       onClick={() => setRevision((value) => value + 1)}>View saved payment status</button>}
     {payment && <>
-      <p role="status" className="payment-state">{paymentLabels[payment.status]} · {money(payment.amount)}</p>
+      <p role="status" className="payment-state">{needsConfirmation ? "Confirming your order" : paymentLabels[payment.status]} · {money(payment.amount)}</p>
       {status === "NEW" && <div className="payment-actions">
         <p>Prepare a secure checkout link for this order.</p>
         <button type="button" className="button" disabled={busy} onClick={() => void prepare()}>{busy ? "Preparing…" : "Prepare secure checkout"}</button>
       </div>}
       {waitingForResult && <div className="payment-actions">
-        {payment.checkout_url && <a className="button" href={payment.checkout_url} target="_blank" rel="noopener noreferrer"
-          onClick={() => setGatewayOpened(true)}>{gatewayOpened ? "Reopen secure checkout" : "Open secure checkout"} ↗</a>}
+        {payment.checkout_url && <>
+          <p>United Payment opens in a new tab. After completing payment, return to this FORMA tab for confirmation.</p>
+          <a className="button" href={payment.checkout_url} target="_blank" rel="noopener noreferrer"
+            onClick={() => setGatewayOpened(true)}>{gatewayOpened ? "Reopen secure checkout" : "Open secure checkout"} ↗</a>
+        </>}
         {shouldPoll && !pollExpired && <p role="status">Keep this tab open. We’ll check your payment every few seconds.</p>}
         {shouldPoll && pollExpired && <p role="status">Automatic checks have paused. You can check again or return to your order later.</p>}
-        {!shouldPoll && <p>{payment.checkout_url ? "The payment gateway opens in a new tab." : "Check with United Payment to recover the current status of your order."}</p>}
+        {!shouldPoll && !payment.checkout_url && <p>Check with United Payment to recover the current status of your order.</p>}
         <button type="button" className="button secondary" disabled={busy} onClick={() => void verify()}>{busy ? "Checking…" : "Verify payment"}</button>
       </div>}
-      {status === "APPROVED" && <Link className="button" href={`/orders/${id}`}>View confirmed payment</Link>}
-      {status && unsuccessful.includes(status) && <Link className="button secondary" href="/products">Continue shopping</Link>}
     </>}
+  </section>;
+}
+
+const resultCopy: Record<Outcome, { title: string; message: string }> = {
+  success: {
+    title: "Payment successful",
+    message: "United Payment verified your payment. Your order is confirmed.",
+  },
+  failure: {
+    title: "Payment unsuccessful",
+    message: "United Payment reported an unsuccessful payment. Your order was cancelled.",
+  },
+  cancel: {
+    title: "Payment cancelled",
+    message: "This payment was cancelled and your order will not be fulfilled.",
+  },
+};
+
+function PaymentOutcome({ payment, outcome }: { payment: Payment; outcome: Outcome }) {
+  const { title, message } = resultCopy[outcome];
+  return <section className="payment-receipt" data-outcome={outcome} aria-labelledby="payment-result-heading">
+    <span className="payment-result-icon" aria-hidden="true">{outcome === "success" ? "" : outcome === "cancel" ? "−" : "!"}</span>
+    <h1 id="payment-result-heading">{title}</h1>
+    <p className="payment-result-message">{message}</p>
+    <dl className="payment-result-details">
+      <div><dt>Order number</dt><dd>#{payment.order_id}</dd></div>
+      <div><dt>{outcome === "success" ? "Paid amount" : "Order amount"}</dt><dd>{money(payment.amount)}</dd></div>
+      {payment.transaction_reference && <div><dt>Transaction reference</dt><dd>{payment.transaction_reference}</dd></div>}
+    </dl>
+    <div className="payment-result-actions">
+      <Link className="button" href={`/orders/${payment.order_id}`}>View order</Link>
+      <Link className="button secondary" href="/products">Continue shopping</Link>
+    </div>
   </section>;
 }
