@@ -6,6 +6,10 @@ from urllib.parse import urlsplit
 from django.core.exceptions import ImproperlyConfigured
 from django.urls import reverse_lazy
 
+from apps.payments.configuration import load_provider_config
+
+UNITED_PAYMENT = load_provider_config()
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
@@ -75,7 +79,7 @@ INSTALLED_APPS = [
     "drf_spectacular",
     *[
         f"apps.{app}.apps.ModuleConfig"
-        for app in ("identity", "catalog", "inventory", "cart", "orders")
+        for app in ("identity", "catalog", "inventory", "cart", "orders", "payments")
     ],
 ]
 MIDDLEWARE = [
@@ -180,6 +184,12 @@ UNFOLD = {
                 "items": [
                     admin_link("Orders", "orders", "orders", "order"),
                     admin_link("Order lines", "list_alt", "orders", "orderitem"),
+                ],
+            },
+            {
+                "title": "Payments",
+                "items": [
+                    admin_link("Transactions", "payments", "payments", "payment")
                 ],
             },
             {

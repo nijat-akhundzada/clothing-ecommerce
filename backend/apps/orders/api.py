@@ -7,7 +7,7 @@ from rest_framework.response import Response
 
 from common.serializers import StrictSerializer
 
-from .models import Order, OrderItem
+from .models import Order, OrderItem, PaymentMethod
 from .services import cancel_order, checkout, list_customer_orders
 
 
@@ -22,6 +22,20 @@ class RecipientSerializer(StrictSerializer):
     recipient_name = ContactField(max_length=120)
     phone = ContactField(max_length=32)
     address = ContactField(max_length=500)
+
+    payment_method = serializers.ChoiceField(
+        choices=PaymentMethod, default=PaymentMethod.OFFLINE
+    )
+    checkout_key = serializers.UUIDField(required=False)
+
+    def validate(self, attrs):
+        if (attrs["payment_method"] == PaymentMethod.UNITED_PAYMENT) != (
+            "checkout_key" in attrs
+        ):
+            raise serializers.ValidationError(
+                {"checkout_key": "Provide a checkout key for online payment only."}
+            )
+        return attrs
 
     def validate_phone(self, value):
         if (
@@ -56,12 +70,19 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True)
+    payment_status = serializers.SerializerMethodField()
+
+    def get_payment_status(self, order) -> str | None:
+        payment = getattr(order, "payment", None)
+        return payment.status if payment else None
 
     class Meta:
         model = Order
         fields = (
             "id",
             "status",
+            "payment_method",
+            "payment_status",
             "recipient_name",
             "phone",
             "address",
@@ -79,7 +100,9 @@ class CheckoutView(generics.GenericAPIView):
     def post(self, request):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        order = checkout(request.user, serializer.validated_data)
+        data = dict(serializer.validated_data)
+        method, key = data.pop("payment_method"), data.pop("checkout_key", None)
+        order = checkout(request.user, data, payment_method=method, checkout_key=key)
         return Response(OrderSerializer(order).data, status=201)
 
 

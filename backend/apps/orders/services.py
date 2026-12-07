@@ -12,7 +12,7 @@ from apps.catalog.services import lock_sellable_variants
 from apps.inventory.services import allocate_locked, lock_stocks, restore_locked
 from common.errors import AppError
 
-from .models import Order, OrderItem, OrderStatus
+from .models import Order, OrderItem, OrderStatus, PaymentMethod
 
 NEXT_STATUS = {
     OrderStatus.PENDING: OrderStatus.CONFIRMED,
@@ -22,10 +22,34 @@ NEXT_STATUS = {
 MAX_TOTAL = Decimal("99999999999999.99")
 
 
-def checkout(user, recipient):
+def checkout(
+    user, recipient, *, payment_method=PaymentMethod.OFFLINE, checkout_key=None
+):
+    from apps.payments.services import create_payment, require_provider
+
+    if payment_method == PaymentMethod.UNITED_PAYMENT:
+        require_provider()
+        if checkout_key is None:
+            raise AppError(
+                "validation_error", "Online checkout requires a checkout key.", 400
+            )
     get_or_create_cart(user)
     with transaction.atomic():
         cart = lock_cart(user)
+        if checkout_key is not None:
+            existing = Order.objects.filter(
+                user=user, checkout_key=checkout_key
+            ).first()
+            if existing:
+                if any(
+                    getattr(existing, field) != value
+                    for field, value in recipient.items()
+                ):
+                    raise AppError(
+                        "checkout_key_conflict",
+                        "This key already belongs to another checkout request.",
+                    )
+                return existing
         quantities = dict(read_locked_items(cart))
         if not quantities:
             raise AppError("empty_cart", "Your cart is empty.")
@@ -56,10 +80,14 @@ def checkout(user, recipient):
         order = Order.objects.create(
             user=user,
             total=total,
+            payment_method=payment_method,
+            checkout_key=checkout_key,
             recipient_name=recipient["recipient_name"],
             phone=recipient["phone"],
             address=recipient["address"],
         )
+        if payment_method == PaymentMethod.UNITED_PAYMENT:
+            create_payment(order)
         for line in lines:
             line.order = order
         OrderItem.objects.bulk_create(lines)
@@ -84,6 +112,8 @@ def _lock_order(order_id, owner=None):
 
 @transaction.atomic
 def cancel_order(actor, order_id, *, customer_scope=True):
+    from apps.payments.services import guard_cancellation
+
     if not customer_scope and not can_fulfill(actor):
         raise AppError("permission_denied", "You cannot manage orders.", 403)
     order = _lock_order(order_id, owner=actor if customer_scope else None)
@@ -94,6 +124,14 @@ def cancel_order(actor, order_id, *, customer_scope=True):
     )
     if not eligible:
         raise AppError("invalid_cancellation", "This order can no longer be cancelled.")
+    guard_cancellation(order)
+    return cancel_locked_order(order)
+
+
+def cancel_locked_order(order):
+    """Cancel an eligible locked order after the caller checks the payment state."""
+    if order.status not in (OrderStatus.PENDING, OrderStatus.CONFIRMED):
+        raise AppError("invalid_cancellation", "This order can no longer be cancelled.")
     quantities = dict(order.items.values_list("variant_id", "quantity"))
     restore_locked(lock_stocks(quantities), quantities)
     order.status = OrderStatus.CANCELLED
@@ -103,11 +141,14 @@ def cancel_order(actor, order_id, *, customer_scope=True):
 
 @transaction.atomic
 def transition_order(actor, order_id, target):
+    from apps.payments.services import guard_fulfillment
+
     if not can_fulfill(actor):
         raise AppError("permission_denied", "You cannot manage orders.", 403)
     order = _lock_order(order_id)
     if target not in NEXT_STATUS.values() or NEXT_STATUS.get(order.status) != target:
         raise AppError("invalid_transition", "This status change is not allowed.")
+    guard_fulfillment(order)
     order.status = target
     order.save(update_fields=["status", "updated_at"])
     return order
@@ -116,6 +157,7 @@ def transition_order(actor, order_id, target):
 def list_customer_orders(user):
     return (
         Order.objects.filter(user=user)
+        .select_related("payment")
         .prefetch_related("items")
         .order_by("-created_at", "-id")
     )

@@ -1,0 +1,490 @@
+import json
+from decimal import Decimal
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+import pytest
+from django.db import connection
+from test_concurrency import race
+
+from apps.cart.models import CartItem
+from apps.cart.services import set_item
+from apps.inventory.models import Stock
+from apps.orders.models import Order, OrderStatus
+from apps.orders.services import cancel_order, checkout, transition_order
+from apps.payments.configuration import ProviderConfig
+from apps.payments.models import Payment, PaymentStatus
+from apps.payments.provider import ProviderError, UnitedPayment, provider_amount
+from apps.payments.services import reconcile_payment, start_payment
+from common.errors import AppError
+
+
+@pytest.fixture
+def provider_config(settings):
+    config = ProviderConfig(
+        "https://provider.example/api",
+        "merchant@example.test",
+        "test-only-placeholder",
+        100,
+        "AZN",
+        "https://shop.example",
+        frozenset({"https://checkout.example"}),
+        4.0,
+    )
+    settings.UNITED_PAYMENT = config
+    return config
+
+
+def online_order(customer, variants, recipient, key=None):
+    set_item(customer, variants[0].pk, 1)
+    return checkout(
+        customer,
+        recipient,
+        payment_method="united_payment",
+        checkout_key=key or uuid4(),
+    )
+
+
+def provider_status(payment, **changes):
+    return {
+        "clientOrderId": str(payment.merchant_id),
+        "transactionId": 9075,
+        "amount": payment.provider_units,
+        "currency": "AZN",
+        "transactionType": "purchase",
+        "status": "APPROVED",
+        "isSuccess": True,
+        "isReversed": False,
+        "errorCode": "00",
+        **changes,
+    }
+
+
+def test_disabled_payment_preserves_cart_and_offline_flow(
+    db, settings, api, variants, recipient
+):
+    settings.UNITED_PAYMENT = None
+    assert api.get("/api/v1/payments/options/").json() == {
+        "united_payment_enabled": False
+    }
+    variant = variants[0]
+    assert (
+        api.put(
+            f"/api/v1/cart/items/{variant.pk}/", {"quantity": 1}, format="json"
+        ).status_code
+        == 200
+    )
+    with patch.object(UnitedPayment, "_post") as post:
+        response = api.post(
+            "/api/v1/orders/checkout/",
+            {
+                **recipient,
+                "payment_method": "united_payment",
+                "checkout_key": str(uuid4()),
+            },
+            format="json",
+        )
+        assert response.status_code == 503
+        assert response.json()["code"] == "payment_disabled"
+        assert not Order.objects.exists() and not Payment.objects.exists()
+        assert CartItem.objects.get().quantity == 1
+        assert Stock.objects.get(variant=variant).quantity == 1
+        response = api.post("/api/v1/orders/checkout/", recipient, format="json")
+        assert response.status_code == 201
+        assert response.json()["payment_method"] == "offline"
+        post.assert_not_called()
+
+
+def test_provider_amount_requires_exact_integer_units():
+    assert provider_amount(Decimal("19.99"), 100) == 1999
+    assert provider_amount(Decimal("19.00"), 1) == 19
+    for value in ("19.99", "0", "-1", "NaN", "9223372036854775808"):
+        with pytest.raises(ValueError):
+            provider_amount(Decimal(value), 1)
+
+
+def test_http_checkout_and_verification_flow(
+    db, provider_config, api, customer, variants, recipient
+):
+    order = online_order(customer, variants, recipient)
+    payment = order.payment
+    replies = [
+        {"token": "mock-token"},
+        {
+            "clientOrderId": str(payment.merchant_id),
+            "transactionId": 9075,
+            "url": "https://checkout.example/session",
+            "status": "CREATED",
+            "transactionType": "purchase",
+        },
+        {"token": "mock-token"},
+        provider_status(payment),
+    ]
+    http = Mock()
+
+    def next_response():
+        response = Mock(status=200)
+        response.read.return_value = json.dumps(replies.pop(0)).encode()
+        return response
+
+    http.getresponse.side_effect = next_response
+    path = f"/api/v1/orders/{order.pk}/payment/"
+    with patch(
+        "apps.payments.provider.HTTPSConnection", return_value=http
+    ) as connection_factory:
+        assert api.get(path).json()["status"] == "NEW"
+        started = api.post(path).json()
+        assert started["status"] == "PENDING"
+        assert started["checkout_url"] == "https://checkout.example/session"
+        assert api.post(path).json() == started
+        assert api.get(path).json()["status"] == "PENDING"
+        verified = api.post(f"{path}verify/").json()
+        assert verified["status"] == "APPROVED"
+        assert verified["checkout_url"] is None
+        assert api.post(f"{path}verify/").json() == verified
+    assert http.request.call_count == 4
+    auth, create, _, verify = [item.args for item in http.request.call_args_list]
+    assert auth[:2] == ("POST", "/api/auth/")
+    assert json.loads(auth[2]) == {
+        "email": provider_config.email,
+        "password": provider_config.password,
+    }
+    assert create[:2] == ("POST", "/api/transactions/checkout")
+    assert create[3]["x-auth-token"] == "mock-token"
+    assert json.loads(create[2]) == {
+        "clientOrderId": str(payment.merchant_id),
+        "amount": 2500,
+        "language": "EN",
+        "successUrl": f"https://shop.example/payments/{order.pk}/success",
+        "cancelUrl": f"https://shop.example/payments/{order.pk}/cancel",
+        "declineUrl": f"https://shop.example/payments/{order.pk}/failure",
+    }
+    assert verify[:2] == (
+        "POST",
+        "/api/transactions/transaction-status-by-order-id-detailed",
+    )
+    assert verify[3]["x-auth-token"] == "mock-token"
+    assert json.loads(verify[2]) == {"clientOrderId": str(payment.merchant_id)}
+    connection_factory.assert_called_with("provider.example", None, timeout=4)
+    assert api.get(f"/api/v1/orders/{order.pk}/").json()["payment_status"] == "APPROVED"
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"transactionId": 9076},
+        {"transactionId": 0},
+        {"clientOrderId": "wrong"},
+        {"amount": "2499"},
+        {"currency": "USD"},
+        {"currency": ""},
+        {"transactionType": "refund"},
+        {"status": "UNKNOWN"},
+        {"errorCode": "42"},
+        {"isReversed": True},
+        {"refundAmount": "sNaN"},
+    ],
+)
+def test_mismatched_verification_stays_unresolved(
+    db, provider_config, customer, variants, recipient, changes
+):
+    order = online_order(customer, variants, recipient)
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ):
+        start_payment(customer, order.pk)
+    with patch.object(
+        UnitedPayment,
+        "_post",
+        side_effect=[
+            {"token": "mock-token"},
+            provider_status(order.payment, **changes),
+        ],
+    ):
+        payment = reconcile_payment(order.pk, user=customer)
+    assert payment.status == PaymentStatus.PENDING
+    assert payment.transaction_id == 9075
+    order.refresh_from_db()
+    assert order.status == OrderStatus.PENDING
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        ("DECLINED", PaymentStatus.DECLINED),
+        ("CANCELED", PaymentStatus.CANCELLED),
+        ("FAILED", PaymentStatus.FAILED),
+    ],
+)
+def test_verified_failure_restores_inventory_once(
+    db, provider_config, customer, variants, recipient, status, expected
+):
+    order = online_order(customer, variants, recipient)
+    with (
+        patch.object(UnitedPayment, "checkout", side_effect=ProviderError),
+        patch.object(
+            UnitedPayment,
+            "_post",
+            side_effect=[
+                {"token": "mock-token"},
+                provider_status(order.payment, status=status, isSuccess=False),
+            ],
+        ) as post,
+    ):
+        assert start_payment(customer, order.pk).status == PaymentStatus.UNKNOWN
+        assert start_payment(customer, order.pk).status == PaymentStatus.UNKNOWN
+        assert reconcile_payment(order.pk, user=customer).status == expected
+        assert reconcile_payment(order.pk, user=customer).status == expected
+        assert post.call_count == 2
+    assert cancel_order(customer, order.pk).status == OrderStatus.CANCELLED
+    assert Stock.objects.get(variant=variants[0]).quantity == 1
+
+
+def test_payment_ownership_idempotency_and_fulfillment_guard(
+    db,
+    provider_config,
+    api,
+    customer,
+    other_customer,
+    variants,
+    recipient,
+    django_user_model,
+):
+    key = uuid4()
+    order = online_order(customer, variants, recipient, key)
+    assert (
+        checkout(
+            customer, recipient, payment_method="united_payment", checkout_key=key
+        ).pk
+        == order.pk
+    )
+    with pytest.raises(AppError) as conflict:
+        checkout(
+            customer,
+            {**recipient, "address": "Another address"},
+            payment_method="united_payment",
+            checkout_key=key,
+        )
+    assert conflict.value.code == "checkout_key_conflict"
+    assert Payment.objects.count() == 1
+    api.force_authenticate(other_customer)
+    path = f"/api/v1/orders/{order.pk}/payment/"
+    assert (
+        api.get(path).status_code
+        == api.post(path).status_code
+        == api.post(f"{path}verify/").status_code
+        == 404
+    )
+    staff = django_user_model.objects.create_superuser(username="fulfillment")
+    with pytest.raises(AppError) as unpaid:
+        transition_order(staff, order.pk, OrderStatus.CONFIRMED)
+    assert unpaid.value.code == "payment_required"
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ):
+        start_payment(customer, order.pk)
+    with patch.object(
+        UnitedPayment, "status", return_value=(9075, PaymentStatus.APPROVED, "APPROVED")
+    ):
+        assert reconcile_payment(order.pk).status == PaymentStatus.APPROVED
+    with pytest.raises(AppError) as paid:
+        cancel_order(customer, order.pk)
+    assert paid.value.code == "payment_cancellation_blocked"
+    assert (
+        transition_order(staff, order.pk, OrderStatus.CONFIRMED).status
+        == OrderStatus.CONFIRMED
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_online_checkout_and_payment_start(
+    provider_config, customer, variants, recipient
+):
+    key = uuid4()
+    set_item(customer, variants[0].pk, 1)
+    orders = race(
+        lambda: checkout(
+            customer, recipient, payment_method="united_payment", checkout_key=key
+        ),
+        lambda: checkout(
+            customer, recipient, payment_method="united_payment", checkout_key=key
+        ),
+    )
+    order = Order.objects.get()
+    assert [item.pk for item in orders] == [order.pk, order.pk]
+    assert Payment.objects.get().order_id == order.pk
+
+    def provider_checkout(payment):
+        assert connection.get_autocommit()
+        return 9075, "https://checkout.example/session"
+
+    with patch.object(UnitedPayment, "checkout", side_effect=provider_checkout) as send:
+        repeated = race(
+            lambda: start_payment(customer, order.pk),
+            lambda: start_payment(customer, order.pk),
+        )
+    send.assert_called_once()
+    assert all(
+        payment.status in (PaymentStatus.STARTING, PaymentStatus.PENDING)
+        for payment in repeated
+    )
+    assert Payment.objects.get(order=order).status == PaymentStatus.PENDING
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_online_payment_start_races_cancellation(
+    provider_config, customer, variants, recipient
+):
+    order = online_order(customer, variants, recipient)
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ) as send:
+        outcomes = race(
+            lambda: start_payment(customer, order.pk),
+            lambda: cancel_order(customer, order.pk),
+        )
+    order.refresh_from_db()
+    payment = Payment.objects.get(order=order)
+    if order.status == OrderStatus.CANCELLED:
+        send.assert_not_called()
+        assert payment.status == PaymentStatus.CANCELLED
+        assert Stock.objects.get(variant=variants[0]).quantity == 1
+    else:
+        send.assert_called_once()
+        assert order.status == OrderStatus.PENDING
+        assert payment.status == PaymentStatus.PENDING
+        assert "payment_cancellation_blocked" in outcomes
+        assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+@pytest.mark.django_db(transaction=True)
+def test_payment_verification_races_manual_cancellation(
+    provider_config, customer, variants, recipient
+):
+    order = online_order(customer, variants, recipient)
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ):
+        start_payment(customer, order.pk)
+
+    def status(payment):
+        assert connection.get_autocommit()
+        return 9075, PaymentStatus.APPROVED, "APPROVED"
+
+    with patch.object(UnitedPayment, "status", side_effect=status):
+        outcomes = race(
+            lambda: reconcile_payment(order.pk),
+            lambda: cancel_order(customer, order.pk),
+        )
+    assert "payment_cancellation_blocked" in outcomes
+    assert Payment.objects.get(order=order).status == PaymentStatus.APPROVED
+    order.refresh_from_db()
+    assert order.status == OrderStatus.PENDING
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+@pytest.mark.parametrize(
+    "hosted_url",
+    [
+        "https://checkout.example.evil.test/redirect",
+        "http://checkout.example/pay",
+        "https://checkout.example@elsewhere.example/pay",
+    ],
+)
+def test_checkout_rejects_hosted_url_outside_allowlist(
+    db, provider_config, customer, variants, recipient, hosted_url
+):
+    order = online_order(customer, variants, recipient)
+    reply = {
+        "clientOrderId": str(order.payment.merchant_id),
+        "transactionId": 42,
+        "transactionType": "purchase",
+        "url": hosted_url,
+        "status": "CREATED",
+    }
+    with patch.object(
+        UnitedPayment, "_post", side_effect=[{"token": "mock-token"}, reply]
+    ):
+        payment = start_payment(customer, order.pk)
+    assert payment.status == PaymentStatus.UNKNOWN
+    assert not payment.checkout_url
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+def test_unsigned_return_payload_cannot_mark_paid(
+    db, provider_config, customer, variants, recipient, api
+):
+    order = online_order(customer, variants, recipient)
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ):
+        start_payment(customer, order.pk)
+    with patch.object(UnitedPayment, "status", side_effect=ProviderError):
+        response = api.post(
+            f"/api/v1/orders/{order.pk}/payment/verify/?status=APPROVED",
+            {
+                "status": "APPROVED",
+                "transactionId": 9075,
+            },
+            format="json",
+        )
+    assert response.status_code == 200
+    assert response.json()["status"] == "PENDING"
+
+
+def test_reconciliation_admin_action_requires_permission(
+    db,
+    provider_config,
+    client,
+    django_user_model,
+    customer,
+    variants,
+    recipient,
+):
+    from django.contrib.auth.models import Permission
+    from django.urls import reverse
+
+    order = online_order(customer, variants, recipient)
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ):
+        start_payment(customer, order.pk)
+    staff = django_user_model.objects.create_user(username="finance", is_staff=True)
+    staff.user_permissions.add(
+        Permission.objects.get(
+            content_type__app_label="payments", codename="view_payment"
+        )
+    )
+    client.force_login(staff)
+    path = reverse("admin:payments_payment_changelist")
+    form = {"action": "reconcile", "_selected_action": order.payment.pk}
+    with patch.object(
+        UnitedPayment, "status", return_value=(9075, PaymentStatus.APPROVED, "APPROVED")
+    ) as verify:
+        client.post(path, form)
+        verify.assert_not_called()
+        staff.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="payments", codename="reconcile_payment"
+            )
+        )
+        assert client.post(path, form).status_code == 302
+        verify.assert_called_once()
+    assert Payment.objects.get(order=order).status == PaymentStatus.APPROVED
+    change = reverse("admin:payments_payment_change", args=[order.payment.pk])
+    assert client.post(change, {"status": "FAILED"}).status_code == 403
