@@ -2,14 +2,15 @@ from queue import Queue
 from threading import Barrier, Thread
 
 import pytest
+from django.contrib.auth.models import Permission
 from django.db import close_old_connections, connection, connections
 
 from apps.cart.models import Cart, CartItem
 from apps.cart.services import set_item
 from apps.inventory.models import Stock
 from apps.inventory.services import adjust_stock
-from apps.orders.models import Order, OrderItem
-from apps.orders.services import cancel_order, checkout
+from apps.orders.models import Order, OrderItem, OrderStatus
+from apps.orders.services import cancel_order, checkout, transition_order
 from common.errors import AppError
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -123,3 +124,78 @@ def test_concurrent_stock_adjustments_use_current_quantity(variants):
     )
     assert all(isinstance(value, Stock) for value in outcomes)
     assert Stock.objects.get(variant=first).quantity == 5
+
+
+def test_checkout_races_negative_staff_stock_adjustment(variants, customer, recipient):
+    variant, _ = variants
+    assert Stock.objects.get(variant=variant).quantity == 1
+    set_item(customer, variant.pk, 1)
+    cart = Cart.objects.get(user=customer)
+
+    outcomes = race(
+        lambda: checkout(customer, recipient),
+        lambda: adjust_stock(variant.pk, -1),
+    )
+
+    assert Stock.objects.get(variant=variant).quantity == 0
+    assert Cart.objects.get(user=customer).pk == cart.pk
+    (winner,) = [result for result in outcomes if isinstance(result, (Order, Stock))]
+    if isinstance(winner, Order):
+        assert "invalid_stock" in outcomes
+        order = Order.objects.get()
+        assert (order.pk, order.user_id, order.status) == (
+            winner.pk,
+            customer.pk,
+            OrderStatus.PENDING,
+        )
+        line = OrderItem.objects.get(order=order)
+        assert (line.variant_id, line.quantity) == (variant.pk, 1)
+        assert not cart.items.exists()
+    else:
+        assert "insufficient_stock" in outcomes
+        assert not Order.objects.exists()
+        assert not OrderItem.objects.exists()
+        assert list(cart.items.values_list("variant_id", "quantity")) == [
+            (variant.pk, 1)
+        ]
+
+
+def test_staff_shipping_races_staff_cancellation(
+    variants, customer, django_user_model, recipient
+):
+    variant, _ = variants
+    fulfill = Permission.objects.get(
+        content_type__app_label="orders", codename="fulfill_order"
+    )
+    shipper = django_user_model.objects.create_user(username="shipper", is_staff=True)
+    canceller = django_user_model.objects.create_user(
+        username="canceller", is_staff=True
+    )
+    shipper.user_permissions.add(fulfill)
+    canceller.user_permissions.add(fulfill)
+    set_item(customer, variant.pk, 1)
+    confirmed = transition_order(
+        shipper, checkout(customer, recipient).pk, OrderStatus.CONFIRMED
+    )
+    assert confirmed.status == OrderStatus.CONFIRMED
+    assert Stock.objects.get(variant=variant).quantity == 0
+
+    outcomes = race(
+        lambda: transition_order(shipper, confirmed.pk, OrderStatus.SHIPPED),
+        lambda: cancel_order(canceller, confirmed.pk, customer_scope=False),
+    )
+
+    (winner,) = [result for result in outcomes if isinstance(result, Order)]
+    order = Order.objects.get()
+    assert (order.pk, order.status) == (confirmed.pk, winner.status)
+    line = OrderItem.objects.get(order=order)
+    assert (line.variant_id, line.quantity) == (variant.pk, 1)
+    assert not CartItem.objects.filter(cart__user=customer).exists()
+    stock = Stock.objects.get(variant=variant)
+    if order.status == OrderStatus.SHIPPED:
+        assert "invalid_cancellation" in outcomes
+        assert stock.quantity == 0
+    else:
+        assert order.status == OrderStatus.CANCELLED
+        assert "invalid_transition" in outcomes
+        assert stock.quantity == 1
