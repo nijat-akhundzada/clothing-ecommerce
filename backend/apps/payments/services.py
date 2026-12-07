@@ -1,3 +1,5 @@
+import logging
+
 from django.conf import settings
 from django.db import IntegrityError, transaction
 
@@ -10,6 +12,8 @@ from .provider import (
     UnitedPayment,
     provider_amount,
 )
+
+logger = logging.getLogger("clothing.payments")
 
 
 def require_provider():
@@ -84,7 +88,7 @@ def _save_start(order_id, result, *, failure_status=PaymentStatus.UNKNOWN):
 
 def start_payment(user, order_id):
     payment_for_order(order_id, user)
-    provider = UnitedPayment(require_provider())
+    provider = UnitedPayment(require_provider(), order_id=order_id)
     payment, claimed = _claim_start(order_id)
     if not claimed:
         return payment
@@ -98,7 +102,10 @@ def start_payment(user, order_id):
             "Could not connect to the payment provider. You can try opening checkout again.",
             503,
         ) from None
-    except (ProviderError, IntegrityError):
+    except IntegrityError:
+        _log_storage_conflict("checkout", order_id)
+        return _save_start(order_id, None)
+    except ProviderError:
         return _save_start(order_id, None)
 
 
@@ -163,7 +170,7 @@ def _reconcile(payment, *, expected_transaction=None):
     order_id = payment.order_id
     if payment.status not in UNRESOLVED:
         return payment
-    provider = UnitedPayment(require_provider())
+    provider = UnitedPayment(require_provider(), order_id=order_id)
     try:
         result = provider.status(payment)
         if expected_transaction is not None and result[0] != expected_transaction:
@@ -171,8 +178,23 @@ def _reconcile(payment, *, expected_transaction=None):
         return _record_verification(
             order_id, result, expected_transaction=expected_transaction
         )
-    except (ProviderError, IntegrityError):
+    except IntegrityError:
+        _log_storage_conflict("status", order_id)
         return payment_for_order(order_id)
+    except ProviderError:
+        return payment_for_order(order_id)
+
+
+def _log_storage_conflict(operation, order_id):
+    logger.warning(
+        "Provider payment change not recorded",
+        extra={
+            "event": "payment_provider_rejected",
+            "operation": operation,
+            "order_id": order_id,
+            "reason": "local_integrity_conflict",
+        },
+    )
 
 
 def guard_fulfillment(order):

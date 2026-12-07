@@ -926,3 +926,203 @@ def test_browser_return_cannot_bind_a_transaction_to_an_unstarted_payment(
     payment = Payment.objects.get(order=order)
     assert payment.status == PaymentStatus.NEW
     assert payment.transaction_id is None
+
+
+def test_sandbox_pending_shape_recovers_missing_transaction_without_resending(
+    db, provider_config, settings, customer, variants, recipient
+):
+    from dataclasses import replace
+
+    from apps.catalog.services import save_variant
+
+    settings.UNITED_PAYMENT = replace(provider_config, multiplier=1)
+    variant = variants[0]
+    variant.unit_price = Decimal("28.00")
+    save_variant(variant)
+    order = online_order(customer, variants, recipient)
+    payment = order.payment
+
+    with patch.object(UnitedPayment, "checkout", side_effect=ProviderError) as send:
+        assert start_payment(customer, order.pk).status == PaymentStatus.UNKNOWN
+        assert start_payment(customer, order.pk).transaction_id is None
+        send.assert_called_once()
+
+    detail = {
+        "status": "Pending",
+        "isReversed": False,
+        "refundAmount": 0.0,
+        "isSuccess": False,
+        "transactionId": 120224,
+        "clientOrderId": str(payment.merchant_id),
+        "amount": 28.0,
+        "transactionType": "Purchase",
+        "bankName": "Kapital Bank",
+    }
+    http = Mock()
+    auth = Mock(status=200)
+    auth.read.return_value = b'{"token":"mock-token"}'
+    status = Mock(status=200)
+    status.read.return_value = json.dumps(detail).encode()
+    http.getresponse.side_effect = [auth, status]
+
+    with (
+        patch("apps.payments.provider.HTTPSConnection", return_value=http),
+        patch.object(UnitedPayment, "checkout") as send,
+    ):
+        recovered = reconcile_payment(order.pk, user=customer)
+        assert start_payment(customer, order.pk).pk == payment.pk
+        send.assert_not_called()
+    assert [call.args[1] for call in http.request.call_args_list] == [
+        "/api/auth/",
+        "/api/transactions/transaction-status-by-order-id-detailed",
+    ]
+    assert json.loads(http.request.call_args.args[2]) == {
+        "clientOrderId": str(payment.merchant_id)
+    }
+    assert recovered.status == PaymentStatus.PENDING
+    payment.refresh_from_db()
+    order.refresh_from_db()
+    assert payment.transaction_id == 120224
+    assert not payment.checkout_url
+    assert order.status == OrderStatus.PENDING
+    assert Stock.objects.get(variant=variant).quantity == 0
+
+
+@pytest.mark.parametrize(
+    ("changes", "omit_currency", "reason"),
+    [
+        (
+            {"status": "Pending", "isSuccess": False, "currency": "USD"},
+            False,
+            "currency_mismatch",
+        ),
+        (
+            {"status": "Pending", "isSuccess": False, "currency": None},
+            False,
+            "currency_mismatch",
+        ),
+        (
+            {"status": "Pending", "isSuccess": False, "amount": 2499},
+            True,
+            "amount_mismatch",
+        ),
+        ({}, True, "currency_unverified"),
+        ({"status": "DECLINED", "isSuccess": False}, True, "currency_unverified"),
+    ],
+)
+def test_currency_omission_cannot_approve_or_restore_stock(
+    db, provider_config, customer, variants, recipient, changes, omit_currency, reason
+):
+    from apps.payments.provider import classify_verification
+
+    order = online_order(customer, variants, recipient)
+    with patch.object(UnitedPayment, "checkout", side_effect=ProviderError):
+        start_payment(customer, order.pk)
+    detail = provider_status(order.payment, **changes)
+    if omit_currency:
+        del detail["currency"]
+    with pytest.raises(ProviderError) as error:
+        classify_verification(detail, order.payment)
+    assert error.value.reason == reason
+    with patch.object(UnitedPayment, "_post", side_effect=[{"token": "fake"}, detail]):
+        assert (
+            reconcile_payment(order.pk, user=customer).status == PaymentStatus.UNKNOWN
+        )
+    assert Payment.objects.get(order=order).transaction_id is None
+    assert Order.objects.get(pk=order.pk).status == OrderStatus.PENDING
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected", "reason"),
+    [
+        ("https://checkout.example", "allowed", None),
+        (
+            "https://unlisted-sensitive-label.example",
+            "unlisted",
+            "checkout_origin_unlisted",
+        ),
+    ],
+)
+def test_provider_logs_only_sanitized_structure(
+    db, provider_config, customer, variants, recipient, origin, expected, reason
+):
+    from io import StringIO
+    from logging import StreamHandler
+
+    from apps.payments.provider import logger
+    from common.http import JsonFormatter
+
+    order = online_order(customer, variants, recipient)
+    url = f"{origin}/session/private-path?token=private-query"
+    replies = (
+        {"token": "secret-token-value"},
+        {
+            "clientOrderId": str(order.payment.merchant_id),
+            "transactionId": 9075,
+            "url": url,
+            "status": "Created",
+            "transactionType": "Purchase",
+            "arbitrary-secret-key": "arbitrary-secret-value",
+            "CardMask": "private-card-value",
+        },
+    )
+    http = Mock()
+    responses = [
+        Mock(status=200, **{"read.return_value": json.dumps(reply).encode()})
+        for reply in replies
+    ]
+    http.getresponse.side_effect = responses
+    stream = StringIO()
+    handler = StreamHandler(stream)
+    handler.setFormatter(JsonFormatter())
+    logger.addHandler(handler)
+    try:
+        with patch("apps.payments.provider.HTTPSConnection", return_value=http):
+            payment = start_payment(customer, order.pk)
+    finally:
+        logger.removeHandler(handler)
+
+    events = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert all(event["order_id"] == order.pk for event in events)
+    assert [
+        event["status"] for event in events if event["event"] == "payment_provider_http"
+    ] == [200, 200]
+    fields = [
+        event["response_fields"]
+        for event in events
+        if event["event"] == "payment_provider_fields"
+    ]
+    assert fields == [
+        ["token"],
+        ["clientOrderId", "status", "transactionId", "transactionType", "url"],
+    ]
+    shape = next(
+        event
+        for event in events
+        if event["event"] == "payment_provider_checkout_origin"
+    )
+    assert shape["origin_validation"] == expected
+    assert shape["checkout_origin"] == (origin if expected == "allowed" else None)
+    assert [
+        event["reason"]
+        for event in events
+        if event["event"] == "payment_provider_rejected"
+    ] == ([reason] if reason else [])
+    assert payment.status == (
+        PaymentStatus.UNKNOWN if reason else PaymentStatus.PENDING
+    )
+    rendered = json.dumps(events)
+    for secret in (
+        provider_config.password,
+        provider_config.email,
+        "secret-token-value",
+        "private-path",
+        "private-query",
+        "private-card-value",
+        "arbitrary-secret-key",
+        "arbitrary-secret-value",
+        "unlisted-sensitive-label",
+        str(order.payment.merchant_id),
+    ):
+        assert secret not in rendered
