@@ -295,10 +295,12 @@ def test_payment_ownership_idempotency_and_fulfillment_guard(
         assert reconcile_payment(order.pk).status == PaymentStatus.APPROVED
     with pytest.raises(AppError) as paid:
         cancel_order(customer, order.pk)
-    assert paid.value.code == "payment_cancellation_blocked"
+    assert paid.value.code == "invalid_cancellation"
+    order.refresh_from_db()
+    assert order.status == OrderStatus.CONFIRMED
     assert (
-        transition_order(staff, order.pk, OrderStatus.CONFIRMED).status
-        == OrderStatus.CONFIRMED
+        transition_order(staff, order.pk, OrderStatus.SHIPPED).status
+        == OrderStatus.SHIPPED
     )
 
 
@@ -387,10 +389,13 @@ def test_payment_verification_races_manual_cancellation(
             lambda: reconcile_payment(order.pk),
             lambda: cancel_order(customer, order.pk),
         )
-    assert "payment_cancellation_blocked" in outcomes
+    assert any(
+        code in outcomes
+        for code in ("payment_cancellation_blocked", "invalid_cancellation")
+    )
     assert Payment.objects.get(order=order).status == PaymentStatus.APPROVED
     order.refresh_from_db()
-    assert order.status == OrderStatus.PENDING
+    assert order.status == OrderStatus.CONFIRMED
     assert Stock.objects.get(variant=variants[0]).quantity == 0
 
 
@@ -705,10 +710,12 @@ def test_browser_return_requires_owner_and_uses_provider_status(
             assert response.json()["status"] == "DECLINED"
             assert set(response.json()) == {
                 "order_id",
+                "order_status",
                 "status",
                 "amount",
                 "currency",
                 "checkout_url",
+                "transaction_reference",
             }
         verify.assert_called_once()
     order.refresh_from_db()
@@ -1302,4 +1309,107 @@ def test_concurrent_polls_share_one_provider_request(
     status.assert_called_once()
     assert all(payment.order_id == order.pk for payment in results)
     assert Payment.objects.get(order=order).status == PaymentStatus.PENDING
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+def test_approved_payment_and_confirmation_roll_back_together(
+    db, provider_config, variants, customer, recipient
+):
+    order = online_order(customer, variants, recipient)
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ):
+        start_payment(customer, order.pk)
+    with patch.object(
+        UnitedPayment, "status", return_value=(9075, PaymentStatus.APPROVED, "APPROVED")
+    ):
+        with patch(
+            "apps.orders.services.confirm_paid_order",
+            side_effect=RuntimeError("write interrupted"),
+        ):
+            with pytest.raises(RuntimeError, match="write interrupted"):
+                reconcile_payment(order.pk, user=customer)
+        assert Payment.objects.get(order=order).status == PaymentStatus.PENDING
+        assert Order.objects.get(pk=order.pk).status == OrderStatus.PENDING
+        assert Stock.objects.get(variant=variants[0]).quantity == 0
+        assert (
+            reconcile_payment(order.pk, user=customer).order.status
+            == OrderStatus.CONFIRMED
+        )
+    assert Payment.objects.get(order=order).status == PaymentStatus.APPROVED
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+def test_reconciliation_repairs_only_selected_pending_online_approval(
+    db, provider_config, customer, variants, recipient, settings, django_user_model
+):
+    from django.core.management import call_command
+
+    from apps.inventory.services import adjust_stock
+
+    first = online_order(customer, variants, recipient)
+    adjust_stock(variants[0].pk, 3)
+    second = online_order(customer, variants, recipient)
+    pending = online_order(customer, variants, recipient)
+    set_item(customer, variants[0].pk, 1)
+    offline = checkout(customer, recipient)
+    for order, transaction_id in ((first, 120227), (second, 120228)):
+        Payment.objects.filter(order=order).update(
+            status=PaymentStatus.APPROVED,
+            transaction_id=transaction_id,
+            provider_status="APPROVED",
+        )
+
+    settings.UNITED_PAYMENT = None
+    with patch.object(UnitedPayment, "status") as provider:
+        for _ in range(2):
+            call_command(
+                "reconcile_payments", "--confirm-approved", "--order-id", str(first.pk)
+            )
+        assert Order.objects.get(pk=first.pk).status == OrderStatus.CONFIRMED
+        assert Order.objects.get(pk=second.pk).status == OrderStatus.PENDING
+        assert (
+            reconcile_payment(second.pk, user=customer).order.status
+            == OrderStatus.CONFIRMED
+        )
+        provider.assert_not_called()
+    assert Order.objects.get(pk=pending.pk).status == OrderStatus.PENDING
+    assert Order.objects.get(pk=offline.pk).status == OrderStatus.PENDING
+    staff = django_user_model.objects.create_superuser(username="staff-review")
+    assert (
+        transition_order(staff, offline.pk, OrderStatus.CONFIRMED).status
+        == OrderStatus.CONFIRMED
+    )
+    assert Stock.objects.get(variant=variants[0]).quantity == 0
+
+
+def test_poll_repairs_existing_approvals_and_returns_receipt_fields(
+    db, provider_config, api, customer, variants, recipient, django_user_model
+):
+    order = online_order(customer, variants, recipient)
+    Payment.objects.filter(order=order).update(
+        status=PaymentStatus.APPROVED,
+        transaction_id=120228,
+        provider_status="APPROVED",
+    )
+    path = f"/api/v1/orders/{order.pk}/payment/"
+    assert api.get(path).json()["order_status"] == "PENDING"
+    expected = {
+        "order_id": order.pk,
+        "order_status": "CONFIRMED",
+        "status": "APPROVED",
+        "amount": "25.00",
+        "currency": "AZN",
+        "checkout_url": None,
+        "transaction_reference": "120228",
+    }
+    with patch.object(UnitedPayment, "status") as provider:
+        assert api.post(f"{path}poll/").json() == expected
+        assert api.post(f"{path}verify/").json() == expected
+        staff = django_user_model.objects.create_superuser(username="shipping")
+        transition_order(staff, order.pk, OrderStatus.SHIPPED)
+        assert api.post(f"{path}poll/").json()["order_status"] == "SHIPPED"
+        provider.assert_not_called()
     assert Stock.objects.get(variant=variants[0]).quantity == 0

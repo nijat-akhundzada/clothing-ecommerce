@@ -147,6 +147,21 @@ def cancel_locked_order(order):
     return order
 
 
+def confirm_paid_order(order):
+    """Advance a locked online order after an approved payment is recorded."""
+    from apps.payments.services import guard_fulfillment
+
+    if (
+        order.payment_method != PaymentMethod.UNITED_PAYMENT
+        or order.status != OrderStatus.PENDING
+    ):
+        return False
+    guard_fulfillment(order)
+    order.status = OrderStatus.CONFIRMED
+    order.save(update_fields=["status", "updated_at"])
+    return True
+
+
 @transaction.atomic
 def transition_order(actor, order_id, target):
     from apps.payments.services import guard_fulfillment

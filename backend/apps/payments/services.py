@@ -40,7 +40,7 @@ def create_payment(order):
 
 
 def payment_for_order(order_id, user=None):
-    payments = Payment.objects.all()
+    payments = Payment.objects.select_related("order")
     if user is not None:
         payments = payments.filter(order__user=user)
     try:
@@ -54,6 +54,7 @@ def _lock_rows(order_id):
 
     order = Order.objects.select_for_update().get(pk=order_id)
     payment = Payment.objects.select_for_update().get(order=order)
+    payment.order = order
     return order, payment
 
 
@@ -114,7 +115,7 @@ def start_payment(user, order_id):
 
 @transaction.atomic
 def _record_verification(order_id, result, *, expected_transaction=None):
-    from apps.orders.services import cancel_locked_order
+    from apps.orders.services import cancel_locked_order, confirm_paid_order
 
     order, payment = _lock_rows(order_id)
     if expected_transaction is not None and payment.transaction_id not in (
@@ -142,7 +143,19 @@ def _record_verification(order_id, result, *, expected_transaction=None):
             "updated_at",
         ]
     )
+    if status == PaymentStatus.APPROVED:
+        confirm_paid_order(order)
     return payment
+
+
+@transaction.atomic
+def confirm_existing_approval(order_id):
+    """Repair a stored, verified approval without contacting the gateway or altering stock."""
+    from apps.orders.services import confirm_paid_order
+
+    order, payment = _lock_rows(order_id)
+    confirmed = payment.status == PaymentStatus.APPROVED and confirm_paid_order(order)
+    return payment, confirmed
 
 
 def reconcile_payment(order_id, *, user=None):
@@ -155,7 +168,7 @@ POLL_INTERVAL = timedelta(seconds=5)
 def poll_payment(user, order_id):
     payment = payment_for_order(order_id, user)
     if payment.status not in UNRESOLVED:
-        return payment
+        return _reconcile(payment)
     config = require_provider()
     now = timezone.now()
     # Reserve an in-flight window across workers. Authentication and status
@@ -193,7 +206,14 @@ def _return_mismatch():
 
 
 def _reconcile(payment, *, expected_transaction=None):
+    from apps.orders.models import OrderStatus
+
     order_id = payment.order_id
+    if (
+        payment.status == PaymentStatus.APPROVED
+        and payment.order.status == OrderStatus.PENDING
+    ):
+        return confirm_existing_approval(order_id)[0]
     if payment.status not in UNRESOLVED:
         return payment
     provider = UnitedPayment(require_provider(), order_id=order_id)

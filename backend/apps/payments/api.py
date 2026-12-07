@@ -36,10 +36,25 @@ class OptionsView(generics.GenericAPIView):
 
 class PaymentSerializer(serializers.ModelSerializer):
     checkout_url = serializers.SerializerMethodField()
+    order_status = serializers.CharField(source="order.status", read_only=True)
+    transaction_reference = serializers.SerializerMethodField()
+
+    def get_transaction_reference(self, payment) -> str | None:
+        return (
+            str(payment.transaction_id) if payment.transaction_id is not None else None
+        )
 
     class Meta:
         model = Payment
-        fields = ("order_id", "status", "amount", "currency", "checkout_url")
+        fields = (
+            "order_id",
+            "order_status",
+            "status",
+            "amount",
+            "currency",
+            "checkout_url",
+            "transaction_reference",
+        )
 
     def get_checkout_url(self, payment) -> str | None:
         config = settings.UNITED_PAYMENT
