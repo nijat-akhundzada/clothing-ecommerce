@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useState } from "react";
 
+import { paymentLabels } from "@/features/payment";
 import { Empty, ErrorNotice, Pagination } from "@/components/shop";
 import { json, money, type Order, type OrderStatus, type Page } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -104,7 +105,12 @@ function OrderInfo({ initial }: { initial: Order }) {
           <h2>Delivery details</h2>
           <p>{order.recipient_name}<br />{order.phone}</p>
           <p className="delivery-address">{order.address}</p>
-          {order.status === "PENDING" && (
+          {order.payment_status && <div>
+            <p>{paymentLabels[order.payment_status]}</p>
+            {["NEW", "STARTING", "PENDING", "UNKNOWN"].includes(order.payment_status) &&
+              <Link className="text-link" href={`/payments/${order.id}/pending`}>Manage payment</Link>}
+          </div>}
+          {order.status === "PENDING" && (order.payment_method === "offline" || order.payment_status === "NEW") && (
             <button className="button secondary" disabled={pending} onClick={() => void cancel()}>
               {pending ? "Cancelling…" : "Cancel order"}
             </button>

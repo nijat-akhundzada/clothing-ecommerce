@@ -8,19 +8,20 @@ export function ErrorNotice({ error }: { error: unknown }) {
 }
 
 export function ProductImage({ product, priority = false }: { product: Product; priority?: boolean }) {
-  if (!product.image_url) {
+  const image = product.image_url ?? product.images[0]?.url;
+  if (!image) {
     return <div className="product-image image-placeholder"><span>{product.category.name}</span></div>;
   }
   return (
     <div className="product-image">
-      <Image unoptimized fill preload={priority} src={product.image_url} alt={product.name}
+      <Image unoptimized fill preload={priority} src={image} alt={product.name}
         sizes={priority ? "(min-width: 800px) 55vw, 100vw" : "(min-width: 800px) 32vw, 50vw"} />
     </div>
   );
 }
 
-export function Empty({ children }: { children: string }) {
-  return <div className="empty"><p>{children}</p><Link className="button secondary" href="/">Browse clothing</Link></div>;
+export function Empty({ children, onNavigate }: { children: string; onNavigate?: () => void }) {
+  return <div className="empty"><p>{children}</p><Link className="button secondary" href="/products" onClick={onNavigate}>Browse clothing</Link></div>;
 }
 
 export function Pagination({ page, previous, next, onChange }: {
