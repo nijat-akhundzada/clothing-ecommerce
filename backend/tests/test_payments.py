@@ -1126,3 +1126,180 @@ def test_provider_logs_only_sanitized_structure(
         str(order.payment.merchant_id),
     ):
         assert secret not in rendered
+
+
+@pytest.mark.parametrize("attested", [False, True])
+def test_poll_approved_sandbox_shape_requires_azn_attestation(
+    db,
+    provider_config,
+    settings,
+    api,
+    customer,
+    variants,
+    recipient,
+    attested,
+):
+    from dataclasses import replace
+
+    from apps.catalog.services import save_variant
+
+    settings.UNITED_PAYMENT = replace(
+        provider_config, multiplier=1, azn_only_verified=attested
+    )
+    variant = variants[0]
+    variant.unit_price = Decimal("85.00")
+    save_variant(variant)
+    order = online_order(customer, variants, recipient)
+    with patch.object(UnitedPayment, "checkout", side_effect=ProviderError):
+        start_payment(customer, order.pk)
+    response = {
+        "status": "APPROVED",
+        "isSuccess": True,
+        "amount": 85.0,
+        "errorCode": "00",
+        "transactionType": "Purchase",
+        "transactionId": 120227,
+        "clientOrderId": str(order.payment.merchant_id),
+    }
+    with patch.object(
+        UnitedPayment, "_post", side_effect=[{"token": "test-token"}, response]
+    ) as post:
+        data = api.post(f"/api/v1/orders/{order.pk}/payment/poll/").json()
+    assert post.call_count == 2
+    assert data["status"] == ("APPROVED" if attested else "UNKNOWN")
+    payment = Payment.objects.get(order=order)
+    assert payment.transaction_id == (120227 if attested else None)
+    assert Stock.objects.get(variant=variant).quantity == 0
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"currency": "USD"}, "currency_mismatch"),
+        ({"currency": None}, "currency_mismatch"),
+        ({"errorCode": None}, "currency_unverified"),
+    ],
+)
+def test_azn_attestation_never_overrides_explicit_currency_or_missing_success_code(
+    db,
+    provider_config,
+    customer,
+    variants,
+    recipient,
+    changes,
+    reason,
+):
+    from apps.payments.provider import classify_verification
+
+    order = online_order(customer, variants, recipient)
+    response = provider_status(order.payment)
+    response.pop("currency")
+    response.update(changes)
+    with pytest.raises(ProviderError) as error:
+        classify_verification(response, order.payment, azn_only_verified=True)
+    assert error.value.reason == reason
+
+
+def test_azn_attestation_is_bound_to_merchant_and_provider_origin(monkeypatch):
+    from django.core.exceptions import ImproperlyConfigured
+
+    from apps.payments.configuration import load_provider_config
+
+    for key, value in {
+        "ENABLED": "true",
+        "EMAIL": "merchant@example.test",
+        "PASSWORD": "placeholder",
+        "AMOUNT_MULTIPLIER": "1",
+        "HOSTED_ORIGINS": "https://checkout.example",
+        "BASE_URL": "https://provider.example/api",
+        "RETURN_ORIGIN": "https://shop.example",
+    }.items():
+        monkeypatch.setenv(f"UNITED_PAYMENT_{key}", value)
+    monkeypatch.delenv("UNITED_PAYMENT_VERIFIED_AZN_MERCHANT", raising=False)
+    assert not load_provider_config().azn_only_verified
+    monkeypatch.setenv(
+        "UNITED_PAYMENT_VERIFIED_AZN_MERCHANT",
+        "https://provider.example|merchant@example.test",
+    )
+    assert load_provider_config().azn_only_verified
+    monkeypatch.setenv("UNITED_PAYMENT_EMAIL", "another@example.test")
+    with pytest.raises(ImproperlyConfigured):
+        load_provider_config()
+
+
+def test_poll_rate_limit_owner_and_terminal_result(
+    db,
+    provider_config,
+    api,
+    customer,
+    other_customer,
+    variants,
+    recipient,
+):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    order = online_order(customer, variants, recipient)
+    path = f"/api/v1/orders/{order.pk}/payment/poll/"
+    with patch.object(UnitedPayment, "status") as status:
+        assert api.post(path).json()["status"] == "NEW"
+        status.assert_not_called()
+    with patch.object(
+        UnitedPayment,
+        "checkout",
+        return_value=(9075, "https://checkout.example/session"),
+    ):
+        start_payment(customer, order.pk)
+
+    now = timezone.now()
+    with patch.object(
+        UnitedPayment,
+        "status",
+        side_effect=[
+            (9075, PaymentStatus.PENDING, "PENDING"),
+            (9075, PaymentStatus.DECLINED, "DECLINED"),
+        ],
+    ) as status:
+        with patch("apps.payments.services.timezone.now", return_value=now):
+            api.force_authenticate(other_customer)
+            assert api.post(path).status_code == 404
+            status.assert_not_called()
+            api.force_authenticate(customer)
+            assert api.post(path).json()["status"] == "PENDING"
+            assert api.post(path).json()["status"] == "PENDING"
+            status.assert_called_once()
+        with patch(
+            "apps.payments.services.timezone.now",
+            return_value=now + timedelta(seconds=5),
+        ):
+            assert api.post(path).json()["status"] == "DECLINED"
+            assert api.post(path).json()["status"] == "DECLINED"
+        assert status.call_count == 2
+    assert Order.objects.get(pk=order.pk).status == OrderStatus.CANCELLED
+    assert Stock.objects.get(variant=variants[0]).quantity == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_polls_share_one_provider_request(
+    provider_config, customer, variants, recipient
+):
+    from apps.payments.services import poll_payment
+
+    order = online_order(customer, variants, recipient)
+    with patch.object(UnitedPayment, "checkout", side_effect=ProviderError):
+        start_payment(customer, order.pk)
+
+    def verify(payment):
+        assert connection.get_autocommit()
+        return 9075, PaymentStatus.PENDING, "PENDING"
+
+    with patch.object(UnitedPayment, "status", side_effect=verify) as status:
+        results = race(
+            lambda: poll_payment(customer, order.pk),
+            lambda: poll_payment(customer, order.pk),
+        )
+    status.assert_called_once()
+    assert all(payment.order_id == order.pk for payment in results)
+    assert Payment.objects.get(order=order).status == PaymentStatus.PENDING
+    assert Stock.objects.get(variant=variants[0]).quantity == 0

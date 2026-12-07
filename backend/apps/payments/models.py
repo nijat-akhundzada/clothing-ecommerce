@@ -34,6 +34,7 @@ class Payment(Timestamped):
     )
     provider_status = models.CharField(max_length=24, blank=True)
     checkout_url = models.URLField(max_length=2048, blank=True)
+    next_poll_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     class Meta:
         permissions = [

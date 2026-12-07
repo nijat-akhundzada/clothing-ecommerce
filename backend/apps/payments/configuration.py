@@ -35,6 +35,7 @@ class ProviderConfig:
     return_origin: str
     hosted_origins: frozenset[str]
     timeout: float
+    azn_only_verified: bool = False
 
 
 SANDBOX_ORIGIN = "https://test-vpos.unitedpayment.az"
@@ -91,6 +92,19 @@ def load_provider_config(*, debug=False):
         raise ImproperlyConfigured(
             "United Payment requires credentials, AZN, valid URLs and valid limits."
         )
+    attestation = os.getenv("UNITED_PAYMENT_VERIFIED_AZN_MERCHANT", "")
+    if attestation and attestation != f"{https_origin(base_url)}|{email}":
+        raise ImproperlyConfigured(
+            "The verified AZN merchant must match the configured provider origin and merchant email."
+        )
     return ProviderConfig(
-        base_url, email, password, multiplier, currency, return_url, origins, timeout
+        base_url,
+        email,
+        password,
+        multiplier,
+        currency,
+        return_url,
+        origins,
+        timeout,
+        azn_only_verified=bool(attestation),
     )

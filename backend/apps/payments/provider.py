@@ -72,7 +72,7 @@ def _validate_identity(payload, payment):
     return tx_id
 
 
-def classify_verification(payload, payment):
+def classify_verification(payload, payment, *, azn_only_verified=False):
     tx_id = _validate_identity(payload, payment)
     try:
         amount = Decimal(str(payload["amount"]))
@@ -84,8 +84,15 @@ def classify_verification(payload, payment):
     status = str(payload.get("status")).strip().upper()
     success = payload.get("isSuccess")
     if "currency" not in payload:
-        # Sandbox evidence establishes omission only for non-terminal status.
-        if success is not False or status not in {"PENDING", "CREATED"}:
+        pending = success is False and status in {"PENDING", "CREATED"}
+        confirmed_azn = (
+            azn_only_verified
+            and payment.currency == "AZN"
+            and success is True
+            and status == "APPROVED"
+            and payload.get("errorCode") == "00"
+        )
+        if not (pending or confirmed_azn):
             raise ProviderError("currency_unverified")
     else:
         currency = payload["currency"]
@@ -230,7 +237,7 @@ class UnitedPayment:
             extra={
                 "event": "payment_provider_checkout_origin",
                 "order_id": payment.order_id,
-                "checkout_origin": origin,
+                "checkout_origin": origin if allowed else None,
                 "origin_validation": "allowed"
                 if allowed
                 else "unlisted"
@@ -257,7 +264,9 @@ class UnitedPayment:
                 {"clientOrderId": str(payment.merchant_id)},
                 self.authenticate(),
             )
-            return classify_verification(payload, payment)
+            return classify_verification(
+                payload, payment, azn_only_verified=self.config.azn_only_verified
+            )
         except ProviderError as exc:
             _log_rejection("status", payment.order_id, exc.reason)
             raise

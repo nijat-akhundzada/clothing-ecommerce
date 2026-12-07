@@ -14,6 +14,7 @@ from .models import Payment, PaymentStatus
 from .returns import MAX_ENCODED_RETURN
 from .services import (
     payment_for_order,
+    poll_payment,
     reconcile_browser_return,
     reconcile_payment,
     start_payment,
@@ -75,6 +76,14 @@ class VerifyPaymentView(generics.GenericAPIView):
         )
 
 
+class PollPaymentView(generics.GenericAPIView):
+    serializer_class = PaymentSerializer
+
+    @extend_schema(request=None)
+    def post(self, request, order_id: int):
+        return Response(self.get_serializer(poll_payment(request.user, order_id)).data)
+
+
 class ReturnSerializer(StrictSerializer):
     up = serializers.CharField(
         max_length=MAX_ENCODED_RETURN, trim_whitespace=False, write_only=True
@@ -100,4 +109,5 @@ urlpatterns = [
     path("payments/options/", OptionsView.as_view()),
     path("orders/<int:order_id>/payment/", PaymentView.as_view()),
     path("orders/<int:order_id>/payment/verify/", VerifyPaymentView.as_view()),
+    path("orders/<int:order_id>/payment/poll/", PollPaymentView.as_view()),
 ]

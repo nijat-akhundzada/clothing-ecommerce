@@ -1,7 +1,10 @@
 import logging
+from datetime import timedelta
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.utils import timezone
 
 from common.errors import AppError
 
@@ -144,6 +147,29 @@ def _record_verification(order_id, result, *, expected_transaction=None):
 
 def reconcile_payment(order_id, *, user=None):
     return _reconcile(payment_for_order(order_id, user))
+
+
+POLL_INTERVAL = timedelta(seconds=5)
+
+
+def poll_payment(user, order_id):
+    payment = payment_for_order(order_id, user)
+    if payment.status not in UNRESOLVED:
+        return payment
+    config = require_provider()
+    now = timezone.now()
+    # Reserve an in-flight window across workers. Authentication and status
+    # each have a transport timeout and run outside database transactions.
+    lease = now + POLL_INTERVAL + timedelta(seconds=2 * config.timeout)
+    row = Payment.objects.filter(pk=payment.pk, status__in=UNRESOLVED)
+    if not row.filter(Q(next_poll_at__isnull=True) | Q(next_poll_at__lte=now)).update(
+        next_poll_at=lease
+    ):
+        return payment_for_order(order_id, user)
+    try:
+        return _reconcile(payment)
+    finally:
+        row.filter(next_poll_at=lease).update(next_poll_at=now + POLL_INTERVAL)
 
 
 def reconcile_browser_return(user, order_id, encoded):
