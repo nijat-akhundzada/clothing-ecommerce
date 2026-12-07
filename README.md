@@ -1,26 +1,46 @@
-# Clothing E-commerce
+# FORMA Clothing E-commerce
 
-Single-store clothing shop: customer storefront, Django Unfold administration, catalog, inventory, cart and orders. Critical behavior: atomic checkout prevents overselling; cancellation restores stock exactly once.
+FORMA is a single-store clothing shop with a commercial storefront, wishlists, product galleries, persistent carts, and Django Unfold administration. Customers pay offline. Stock is allocated when an order is placed, and authorized staff confirm, ship, and mark it delivered.
 
-**Current status:** specification-only draft. Commands below are the intended runtime contract, not verified commands from a working implementation. Elman must update this README after Firuz and the developer verify a clean checkout.
+## Local development
 
-## Local setup (planned)
-Prerequisites: Docker Engine with Compose v2, Git. Copy `.env.example` to `.env` and set local credentials. Run:
+Use PostgreSQL 16, Python 3.12 with uv, and Node.js 22 with npm. Create a local PostgreSQL database named `clothing` and a role named `clothing`, or set `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `DB_HOST`, and `DB_PORT` to match your local service.
+
+From the repository root, start the API:
 
 ```sh
-cp .env.example .env
-docker compose up --build
+cd backend
+uv sync --locked
+uv run python manage.py migrate
+uv run python manage.py seed_demo --expanded --commercial-gallery
+uv run python manage.py createsuperuser
+uv run python manage.py runserver
 ```
 
-Compose must apply migrations before serving the backend. In another terminal, create staff account using `docker compose exec backend uv run python manage.py createsuperuser`; run the planned idempotent seed command `docker compose exec backend uv run python manage.py seed_demo` for sample catalog data (no fixed staff password).
+Start the storefront in a second terminal:
 
-- Storefront: http://localhost:3000
-- Admin: http://localhost:8000/admin/
-- API: http://localhost:8000/api/v1/
-- API docs: http://localhost:8000/api/docs/
-- Health: http://localhost:8000/health/
+```sh
+cd frontend
+npm ci
+npm run dev
+```
 
-## Tests (planned)
-`docker compose exec backend uv run pytest --cov=apps --cov=common --cov-report=term-missing --cov-report=xml` (development database role must support a separate test database). Do not use production or shared data. Frontend: `cd frontend && npm ci && npm run lint && npm run typecheck && npm run build`.
+- Storefront at http://localhost:3000
+- Admin at http://localhost:8000/admin/
+- API docs at http://localhost:8000/api/docs/
 
-See `START-HERE.md`, `docs/` and `AGENTS.md`. Document actual CI, scanner and test results after execution; include limitations and any seed instructions. No VPS deployment in scope.
+## Checks
+
+Run backend checks from `backend/` with a local PostgreSQL role that can create a separate test database.
+
+```sh
+uv run pytest --cov=apps --cov=common --cov-report=term-missing
+uv run ruff check .
+uv run ruff format --check .
+uv run python manage.py makemigrations --check --dry-run
+uv run python manage.py spectacular --validate --fail-on-warn
+```
+
+From `frontend/`, run `npm run lint`, `npm run typecheck`, and `npm run build`.
+
+The [commercial storefront specification](docs/specs/11-commercial-upgrade.md) describes offline checkout, deployment coordination, and how historical online orders and inventory are preserved.
