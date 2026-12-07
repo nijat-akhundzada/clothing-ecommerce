@@ -12,6 +12,11 @@ class OrderStatus(models.TextChoices):
     CANCELLED = "CANCELLED", "Cancelled"
 
 
+class PaymentMethod(models.TextChoices):
+    OFFLINE = "offline", "Offline"
+    UNITED_PAYMENT = "united_payment", "United Payment"
+
+
 class Order(Timestamped):
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="orders"
@@ -19,6 +24,10 @@ class Order(Timestamped):
     status = models.CharField(
         max_length=12, choices=OrderStatus, default=OrderStatus.PENDING
     )
+    payment_method = models.CharField(
+        max_length=16, choices=PaymentMethod, default=PaymentMethod.OFFLINE
+    )
+    checkout_key = models.UUIDField(null=True, blank=True, editable=False)
     recipient_name = models.CharField(max_length=120)
     phone = models.CharField(max_length=32)
     address = models.CharField(max_length=500)
@@ -32,6 +41,14 @@ class Order(Timestamped):
             models.Index(fields=("status", "-created_at"), name="order_status_created"),
         ]
         constraints = [
+            models.UniqueConstraint(
+                fields=("user", "checkout_key"), name="unique_customer_checkout_key"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(payment_method="offline", checkout_key__isnull=True)
+                | models.Q(payment_method="united_payment", checkout_key__isnull=False),
+                name="online_order_requires_checkout_key",
+            ),
             models.CheckConstraint(
                 condition=models.Q(total__gte=0), name="order_total_nonnegative"
             ),

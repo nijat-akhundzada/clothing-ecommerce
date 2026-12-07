@@ -75,7 +75,7 @@ INSTALLED_APPS = [
     "drf_spectacular",
     *[
         f"apps.{app}.apps.ModuleConfig"
-        for app in ("identity", "catalog", "inventory", "cart", "orders")
+        for app in ("identity", "catalog", "inventory", "cart", "orders", "payments")
     ],
 ]
 MIDDLEWARE = [
@@ -180,6 +180,12 @@ UNFOLD = {
                 "items": [
                     admin_link("Orders", "orders", "orders", "order"),
                     admin_link("Order lines", "list_alt", "orders", "orderitem"),
+                ],
+            },
+            {
+                "title": "Payments",
+                "items": [
+                    admin_link("Legacy payments", "payments", "payments", "payment")
                 ],
             },
             {

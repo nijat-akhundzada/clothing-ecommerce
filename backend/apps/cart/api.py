@@ -5,10 +5,11 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import generics, serializers
 from rest_framework.response import Response
 
+from apps.catalog.api import public_image_url
 from apps.catalog.services import is_sellable
 from common.serializers import StrictSerializer
 
-from .services import read_cart, remove_item, set_item
+from .services import add_item, read_cart, remove_item, set_item
 
 
 class QuantitySerializer(StrictSerializer):
@@ -35,6 +36,10 @@ class CartItemSerializer(serializers.Serializer):
     )
     line_total = serializers.SerializerMethodField()
     available = serializers.SerializerMethodField()
+    image_url = serializers.SerializerMethodField()
+
+    def get_image_url(self, item) -> str | None:
+        return public_image_url(item.variant.product.image)
 
     def get_line_total(self, item) -> str:
         return format(item.variant.unit_price * item.quantity, ".2f")
@@ -78,6 +83,14 @@ class CartItemView(generics.GenericAPIView):
         serializer.is_valid(raise_exception=True)
         return cart_response(
             set_item(request.user, variant_id, serializer.validated_data["quantity"])
+        )
+
+    @extend_schema(responses={200: CartSerializer})
+    def post(self, request, variant_id):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return cart_response(
+            add_item(request.user, variant_id, serializer.validated_data["quantity"])
         )
 
     @extend_schema(responses={204: None})

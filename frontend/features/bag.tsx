@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useState } from "react";
@@ -9,7 +10,7 @@ import { ApiError, json, money, type Cart, type Order, type Recipient } from "@/
 import { useAuth } from "@/lib/auth";
 import { useResource } from "@/lib/use-resource";
 
-export function Bag() {
+export function Bag({ compact = false, onNavigate }: { compact?: boolean; onNavigate?: () => void }) {
   const { api } = useAuth();
   const [revision, setRevision] = useState(0);
   const [pending, setPending] = useState<number | null>(null);
@@ -36,20 +37,23 @@ export function Bag() {
 
   return (
     <>
-      <h1>Your bag</h1>
+      {!compact && <h1>Your bag</h1>}
       {result.loading && <p role="status">Loading your bag…</p>}
       <ErrorNotice error={result.error} />
       <ErrorNotice error={error} />
-      {cart?.items.length === 0 && <Empty>Your bag is empty.</Empty>}
+      {cart?.items.length === 0 && <Empty onNavigate={onNavigate}>Your bag is empty.</Empty>}
       {cart && cart.items.length > 0 && (
-        <div className="two-columns">
+        <div className={compact ? "compact-bag" : "two-columns"}>
           <ul className="line-list" aria-label="Bag items">
             {cart.items.map((item) => (
               <li className="bag-line" key={`${item.variant_id}-${item.quantity}`}>
                 <div className="bag-item">
+                  {item.image_url && <div className="bag-thumb"><Image fill unoptimized src={item.image_url} sizes="64px" alt="" /></div>}
+                  <div>
                   <h2>{item.product_name}</h2>
                   <p className="muted variant-label">{item.color} · {item.size} · {money(item.unit_price)} each</p>
                   {!item.available && <p className="stock-notice">Requested quantity unavailable</p>}
+                  </div>
                 </div>
                 <p className="line-total">{money(item.line_total)}</p>
                 <form className="quantity-form" onSubmit={(event) => {
@@ -68,9 +72,10 @@ export function Bag() {
           <aside className="summary">
             <h2>Bag summary</h2>
             <div className="summary-total"><span>Estimated total</span><strong>{money(cart.total)}</strong></div>
+            {compact && <Link className="text-link" href="/cart" onClick={onNavigate}>View full bag</Link>}
             <p className="muted">Prices and availability are checked when you place your order.</p>
             {cart.items.every((item) => item.available) && pending === null
-              ? <Link className="button" href="/checkout">Checkout</Link>
+              ? <Link className="button" href="/checkout" onClick={onNavigate}>Checkout</Link>
               : <button className="button" disabled>Checkout</button>}
           </aside>
         </div>
@@ -98,7 +103,6 @@ export function Checkout() {
     setError(null);
     try {
       const order = await api<Order>("/orders/checkout/", json("POST", recipient));
-      // The bag has no shared cache. Its next visit reads the cart from the server.
       router.replace(`/orders/${order.id}`);
     } catch (failure) {
       if (failure instanceof ApiError && (failure.status === 0 || failure.status >= 500)) {
