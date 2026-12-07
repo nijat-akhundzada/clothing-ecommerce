@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
 import { Footer, Header } from "@/components/site";
+import { ShopProvider } from "@/lib/shop-state";
 import { AuthProvider } from "@/lib/auth";
 
 import "./globals.css";
@@ -16,9 +17,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en">
       <body>
         <AuthProvider>
-          <Header />
-          <main>{children}</main>
-          <Footer />
+          <ShopProvider>
+            <Header />
+            <main>{children}</main>
+            <Footer />
+          </ShopProvider>
         </AuthProvider>
       </body>
     </html>

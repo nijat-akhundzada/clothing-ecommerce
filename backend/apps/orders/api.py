@@ -7,7 +7,7 @@ from rest_framework.response import Response
 
 from common.serializers import StrictSerializer
 
-from .models import Order, OrderItem
+from .models import Order, OrderItem, PaymentMethod
 from .services import cancel_order, checkout, list_customer_orders
 
 
@@ -56,12 +56,21 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True)
+    payment_status = serializers.SerializerMethodField()
+
+    def get_payment_status(self, order) -> str | None:
+        if order.payment_method == PaymentMethod.OFFLINE:
+            return None
+        payment = getattr(order, "payment", None)
+        return payment.status if payment else None
 
     class Meta:
         model = Order
         fields = (
             "id",
             "status",
+            "payment_method",
+            "payment_status",
             "recipient_name",
             "phone",
             "address",

@@ -43,8 +43,16 @@ class OrderItemInline(TabularInline):
 
 @admin.register(Order)
 class OrderAdmin(ReadOnlyAdmin):
-    list_display = ("id", "user", "status", "total", "currency", "created_at")
-    list_filter = ("status",)
+    list_display = (
+        "id",
+        "user",
+        "status",
+        "payment_method",
+        "total",
+        "currency",
+        "created_at",
+    )
+    list_filter = ("status", "payment_method")
     search_fields = ("=id", "user__username", "recipient_name")
     list_select_related = ("user",)
     list_per_page = 25

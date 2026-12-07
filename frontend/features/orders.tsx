@@ -104,7 +104,15 @@ function OrderInfo({ initial }: { initial: Order }) {
           <h2>Delivery details</h2>
           <p>{order.recipient_name}<br />{order.phone}</p>
           <p className="delivery-address">{order.address}</p>
-          {order.status === "PENDING" && (
+          {order.payment_method === "united_payment" && (
+            <p className="muted">
+              Historical online payment · {order.payment_status === "APPROVED" ? "Paid" :
+                order.payment_status === "CANCELLED" ? "Cancelled" :
+                order.payment_status === "DECLINED" ? "Declined" :
+                order.payment_status === "FAILED" ? "Failed" : "Unverified"}
+            </p>
+          )}
+          {order.status === "PENDING" && order.payment_method === "offline" && (
             <button className="button secondary" disabled={pending} onClick={() => void cancel()}>
               {pending ? "Cancelling…" : "Cancel order"}
             </button>

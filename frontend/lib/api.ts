@@ -3,7 +3,7 @@ const baseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/
 export type User = { id: number; username: string; email: string };
 export type Tokens = { access: string; refresh: string };
 export type Page<T> = { count: number; next: string | null; previous: string | null; results: T[] };
-export type Category = { id: number; name: string; slug: string };
+export type Category = { id: number; name: string; slug: string; is_featured: boolean; collection_message: string };
 export type Variant = { id: number; size: string; color: string; unit_price: string; available: boolean };
 export type Product = {
   id: number;
@@ -14,6 +14,8 @@ export type Product = {
   currency: "AZN";
   category: Category;
   variants: Variant[];
+  images: { id: number; url: string; alt_text: string }[];
+  is_featured: boolean;
 };
 export type Line = {
   variant_id: number;
@@ -24,17 +26,20 @@ export type Line = {
   unit_price: string;
   line_total: string;
 };
-export type Cart = { items: (Line & { available: boolean })[]; total: string; currency: "AZN" };
+export type Cart = { items: (Line & { available: boolean; image_url: string | null })[]; total: string; currency: "AZN" };
 export type Recipient = { recipient_name: string; phone: string; address: string };
 export type OrderStatus = "PENDING" | "CONFIRMED" | "SHIPPED" | "DELIVERED" | "CANCELLED";
 export type Order = Recipient & {
   id: number;
   status: OrderStatus;
+  payment_method: "offline" | "united_payment";
+  payment_status: PaymentStatus | null;
   total: string;
   currency: "AZN";
   created_at: string;
   items: Line[];
 };
+export type PaymentStatus = "NEW" | "STARTING" | "PENDING" | "UNKNOWN" | "APPROVED" | "DECLINED" | "CANCELLED" | "FAILED";
 export type Credentials = { username: string; password: string; email?: string };
 
 export class ApiError extends Error {
