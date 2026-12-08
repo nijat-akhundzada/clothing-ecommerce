@@ -1,0 +1,10 @@
+/* Unfold uses white for these surfaces by default. */
+html:not(.dark) body.login #page,
+html:not(.dark) #main {
+  background-color: var(--color-base-50);
+}
+
+/* Unfold uses primary-500 for dark-mode links and focus states. */
+html.dark:root {
+  --color-primary-500: var(--color-primary-400);
+}

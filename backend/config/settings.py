@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from django.core.exceptions import ImproperlyConfigured
+from django.templatetags.static import static
 from django.urls import reverse_lazy
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -159,8 +160,37 @@ def admin_link(title, icon, app, model):
 
 
 UNFOLD = {
-    "SITE_TITLE": "Clothing Store",
-    "SITE_HEADER": "Clothing Store",
+    "SITE_TITLE": "FORMA Administration",
+    "SITE_HEADER": "FORMA Administration",
+    "COLORS": {
+        "base": {
+            "50": "#FCFBF7",
+            "100": "#EEE9DE",
+            "200": "#DEDBD1",
+            "300": "#C9C2B5",
+            "400": "#A69D8E",
+            "500": "#665F53",
+            "600": "#575147",
+            "700": "#474338",
+            "800": "#37382D",
+            "900": "#272820",
+            "950": "#191A15",
+        },
+        "primary": {
+            "50": "#F5F6EF",
+            "100": "#E8ECDB",
+            "200": "#D3DCBD",
+            "300": "#B8C69E",
+            "400": "#A0AE83",
+            "500": "#657143",
+            "600": "#343E2C",
+            "700": "#2D3626",
+            "800": "#252D20",
+            "900": "#1E251A",
+            "950": "#151C12",
+        },
+    },
+    "STYLES": [lambda request: static("forma/admin.css")],
     "SIDEBAR": {
         "navigation": [
             {
