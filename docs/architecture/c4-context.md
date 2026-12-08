@@ -1,16 +1,14 @@
-# C4 — System context (final scope)
-System boundary: one clothing shop. No active external payment or delivery systems in final scope.
+# C4 system context
 
 ```mermaid
 flowchart LR
-    G[Guest] -->|Browse clothing| S[Clothing E-commerce System]
-    C[Customer] -->|Authenticate, cart, checkout, orders| S
-    A[Shop staff] -->|Manage catalog, stock, orders| S
+    G["Guest"] -->|Browses the catalog| S["FORMA clothing e-commerce"]
+    C["Customer"] -->|Manages wishlist and cart, places offline orders| S
+    C -->|Views order history and cancels eligible orders| S
+    A["Shop staff"] -->|Manages catalog, stock and fulfillment| S
+    A -->|Reviews historical payment records with permission| S
 ```
 
-All interactions are through a browser. Guest and customer use storefront; staff uses Django admin. Historical payment data is internal only. This is a C4-style context diagram expressed in Mermaid, not a production deployment diagram.
+FORMA serves one clothing shop. Guests and customers use the storefront, and shop staff use Django Unfold in their browsers. Customers arrange payment offline. Historical payment records are internal. The application makes no calls to an external payment or delivery system.
 
-
----
-
-**Review note (Elman, 2026-12-05):** Diagram rendered and checked on GitHub. Actors (guest, customer, staff) and the system boundary match the SRS. To be updated if the implementation changes.
+See the [container diagram](c4-container.md) for the local runtime boundary.

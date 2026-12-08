@@ -1,10 +1,21 @@
-# ADR-0002 — Technology selection
-Status: Implemented; pending final team review.
+# ADR-0002 — Technology stack
 
-Context: Need HTTP API, migrations, tests, admin and fast delivery. Team agreed Django over FastAPI to avoid custom admin construction.
+**Status:** Implemented. Final team review and dependency-license review records pending.
 
-Decision: Python 3.12, Django 5.2 LTS, DRF, Unfold, Django ORM, PostgreSQL, uv; SimpleJWT for customer API, Django sessions/permissions for admin; drf-spectacular; Next.js/TypeScript/Tailwind/npm; pytest-django, Ruff/pre-commit, Docker Compose, GitHub Actions, Semgrep and Trivy.
+## Context
 
-Alternatives: FastAPI + SQLAlchemy + custom admin (more integration work); Django templates (simpler deployment but agreed Next.js storefront); SQLite (not sufficient for required PostgreSQL concurrency verification); Jazzmin (viable, Unfold preferred for modern admin).
+The project needs a documented HTTP API, migrations, staff administration, browser storefront and reproducible PostgreSQL concurrency tests.
 
-Consequences: two build ecosystems, built-in admin saves development time. Lockfiles committed; patched dependencies and six-job CI verified in PR #7. License review remains a separate evidence item.
+## Decision
+
+Use Python 3.12, Django 5.2 LTS, DRF, Unfold, PostgreSQL 16, SimpleJWT and drf-spectacular. Use Next.js, TypeScript, Tailwind and npm for the storefront. Commit both dependency lockfiles. Use pytest-django and Ruff for backend verification, Docker Compose for local services, and GitHub Actions with Semgrep and Trivy for automated gates.
+
+Use uv in host development and image builds. The backend runtime omits uv and pip and runs installed commands directly.
+
+## Alternatives
+
+FastAPI with SQLAlchemy would require custom staff administration and additional integration. Django templates could simplify deployment but would give up the selected storefront stack. SQLite would not verify the PostgreSQL locking behavior required by the project.
+
+## Consequences
+
+The team maintains Python and Node dependency graphs and image bases. Django supplies migrations, permissions and the admin foundation. PostgreSQL tests exercise the same row-lock semantics as the application. The [verified CI run](https://github.com/nijat-akhundzada/clothing-ecommerce/actions/runs/47924151868) covers the final infrastructure remediation and both image scans.
