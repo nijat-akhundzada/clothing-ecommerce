@@ -1,0 +1,57 @@
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Python / uv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Coverage and test/security reports
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+junit*.xml
+coverage/
+playwright-report/
+test-results/
+semgrep-results.*
+trivy-*.json
+trivy-*.sarif
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+
+# Local runtime media and database files
+backend/media/
+media/
+*.sqlite3
+*.sqlite
+*.db
+pgdata/
+
+# IDE and OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Temporary files
+*.tmp
+*.log

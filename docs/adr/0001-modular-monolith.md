@@ -1,10 +1,21 @@
 # ADR-0001 — Modular monolith
-Status: Proposed baseline for team confirmation.
 
-Context: Four students, one-day implementation target, mandatory modular monolith with at least three public module interfaces. Need transactional consistency across cart, stock and orders.
+**Status:** Implemented. Final team review pending.
 
-Decision: One Django backend, five Django apps, explicit public interfaces and PostgreSQL shared database; separate Next.js storefront container, built-in admin. One Git repository.
+## Context
 
-Alternatives: microservices (distributed coordination and deployment overhead), unstructured monolith (weak boundaries), separate admin SPA (unnecessary work).
+FORMA needs explicit module boundaries and must update orders, stock and carts atomically. A small team maintains one repository and runs the system locally.
 
-Consequences: simple local execution and atomic checkout; boundaries require discipline because DB shared. Coupling reviewed in PRs. No external message bus. Verify module boundaries against actual code.
+## Decision
+
+Use one Django backend and one PostgreSQL database. Identity, catalog, cart, inventory and orders provide separate service interfaces. The historical payments app retains its data model and migrations. Django Unfold serves staff screens from the backend, while Next.js provides the storefront in its own container.
+
+## Alternatives
+
+Microservices would add distributed consistency and deployment work. A single unstructured Django app would obscure ownership of stock, order and cart mutations. A separate admin SPA would duplicate backend permission and form integration work.
+
+## Consequences
+
+One database transaction can span module boundaries. Shared storage makes it important that callers use the services that own writes. The storefront uses the HTTP API. Historical payment lookup remains internal to the backend and no provider runtime is required.
+
+See [module architecture](../architecture/modules.md) and [checkout consistency](0003-transaction-consistency.md).

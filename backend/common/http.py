@@ -21,7 +21,20 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "event": getattr(record, "event", "framework"),
         }
-        for key in ("request_id", "method", "path", "status", "duration_ms"):
+        for key in (
+            "request_id",
+            "method",
+            "path",
+            "status",
+            "duration_ms",
+            "response_fields",
+            "unknown_field_count",
+            "order_id",
+            "checkout_origin",
+            "origin_validation",
+            "operation",
+            "reason",
+        ):
             if hasattr(record, key):
                 event[key] = getattr(record, key)
         return json.dumps(event)
