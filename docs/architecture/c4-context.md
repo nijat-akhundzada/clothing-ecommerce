@@ -1,5 +1,5 @@
-# C4 — System context (draft)
-System boundary: one clothing shop. No external payment or delivery systems in MVP.
+# C4 — System context (final scope)
+System boundary: one clothing shop. No active external payment or delivery systems in final scope.
 
 ```mermaid
 flowchart LR
@@ -8,7 +8,7 @@ flowchart LR
     A[Shop staff] -->|Manage catalog, stock, orders| S
 ```
 
-All interactions are through a browser. Guest and customer use storefront; staff uses Django admin. Elman owns rendering/review and updates the final diagram to match implementation. This is a C4-style context diagram expressed in Mermaid, not a verified deployment diagram.
+All interactions are through a browser. Guest and customer use storefront; staff uses Django admin. Historical payment data is internal only. This is a C4-style context diagram expressed in Mermaid, not a production deployment diagram.
 
 
 ---
