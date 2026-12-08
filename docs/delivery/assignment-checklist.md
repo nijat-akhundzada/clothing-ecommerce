@@ -4,8 +4,8 @@ Source is the supplied three-page assignment, `Semestr layihəsi tapşırıq və
 
 | Requirement | Owner | Evidence and status |
 |---|---|---|
-| Custom topic with a difficult part and teacher approval | Developer | Checkout and inventory concurrency are documented. Teacher approval pending evidence. |
-| One GitHub repository with all four members and teacher access | Developer | Repository exists. Access for all required people pending confirmation. |
+| Custom topic with a difficult part and teacher approval | Developer | Checkout and inventory concurrency are documented. Teacher approval confirmed by project owner on 2026-12-08; retain the original approval record if requested. |
+| One GitHub repository with all four members and teacher access | Developer | Repository exists. Access for all four members and teacher confirmed by project owner on 2026-12-08. |
 | Modular monolith with at least three public module interfaces | Developer | Implemented. [Module architecture](../architecture/modules.md) identifies five core modules and their service interfaces. |
 | Database migrations and HTTP API | Developer | Implemented. [ER diagram](../architecture/data-model.md), committed Django migrations, and the [API contract](../specs/02-api-contract.md). |
 | README with startup and test commands | Elman / Firuz | [README](../../README.md) documents environment setup, Compose startup, seed and tests. The infrastructure verification reported all three services healthy and database/media persistence. |
@@ -21,10 +21,10 @@ Source is the supplied three-page assignment, `Semestr layihəsi tapşırıq və
 | Dockerfiles and Compose for application and database | Firuz | [Compose](../../docker-compose.yml) defines backend, frontend and PostgreSQL plus named volumes. uv is build-only in the [backend image](../../backend/Dockerfile). |
 | Structured logs and health endpoint | Developer / Firuz | Implemented. [Runtime contract](../specs/03-runtime-contract.md) describes the checks and logging. Record a redacted sample in the final handoff. |
 | Semgrep and Trivy | Firuz | Verified run reported zero Semgrep findings and zero fixable HIGH/CRITICAL Trivy findings for both application images. |
-| Small AI-assisted PRs with human review, including dependency licenses | All | PR and review history available in GitHub. Final human review and license evidence pending. |
-| Line-by-line review or authorship of critical tests | All | Critical automated tests are linked above. Team review or authorship record pending. |
-| Defense demo, live change and individual questions | All | [Defense checklist](defense-checklist.md) prepared. Rehearsal and defense pending. |
-| Manual QA, a team-added quality task | Askar | [Plan](../qa/manual-test-plan.md) prepared. Formal execution and sign-off pending. |
+| Small AI-assisted PRs with human review, including dependency licenses | All | PR and review history available in GitHub. See [dependency review](dependency-review.md) for direct dependency and npm lockfile review; remaining exact-release/transitive scope and team confirmation are stated there. |
+| Line-by-line review or authorship of critical tests | All | Critical automated tests are linked above. See [critical test review](critical-test-review.md) for AI-assisted source inspection; human team confirmation remains pending. |
+| Defense demo, live change and individual questions | All | [Defense checklist](defense-checklist.md) prepared. Project owner will handle rehearsal and defense; no separate slide deck required by the written assignment. |
+| Manual QA, a team-added quality task | Askar | [Plan](../qa/manual-test-plan.md) prepared. Optional team-added task, not an explicit assignment requirement; formal execution not claimed. |
 | Next.js storefront, optional for the assignment | Developer | Implemented. Formal manual storefront QA remains pending. |
 
 Infrastructure verification refers to [GitHub Actions run 47924151868](https://github.com/nijat-akhundzada/clothing-ecommerce/actions/runs/47924151868) for the PR #7 remediation. It records an automated result for that revision.
