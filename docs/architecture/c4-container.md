@@ -1,4 +1,4 @@
-# C4 — Container diagram (draft)
+# C4 — Container diagram (final local architecture)
 
 ```mermaid
 flowchart TB
@@ -15,7 +15,7 @@ flowchart TB
     end
 ```
 
-Storefront JS runs in customer browser and calls backend directly through the configured public API origin. Backend hosts API and Unfold admin, contains all five modules. PostgreSQL is the only application database. Media volume is storage, not a separate service. Compose network runs locally. No VPS, API gateway, Redis, message queue or external service. Elman verifies and renders before submission.
+Storefront JS runs in customer browser and calls backend directly through the configured public API origin. Backend hosts API and Unfold admin, contains five core domain modules and historical payment records. PostgreSQL is the only application database. Media volume is storage, not a separate service. Compose network runs locally. No VPS, API gateway, Redis, message queue or external service. Host ports are bound to loopback and PostgreSQL is internal. The team should verify final rendering before submission.
 
 
 ---
