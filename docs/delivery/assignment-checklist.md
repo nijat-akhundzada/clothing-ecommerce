@@ -1,29 +1,30 @@
 # University assignment traceability
-Source: uploaded `Semestr layihəsi tapşırıq və qaydalar.docx` (3 pages). Status is pending until evidence verified. Seven-week original period; team targets one day. Four members meet 3–4 requirement.
 
-| Requirement | Owner | Planned evidence | Status |
-|---|---|---|---|
-| Custom topic with difficult part, teacher approval | Developer | Approval message / record | Pending |
-| One GitHub repo, all four + teacher collaborators | Developer | Repo access settings | Pending |
-| Modular monolith ≥3 public modules | Developer | Five apps, public interfaces, ADR | Pending |
-| DB + migrations, HTTP API | Developer | PostgreSQL migrations, OpenAPI | Pending |
-| README one-command startup and tests | Elman/Firuz | Verified README | Pending |
-| 6–10 stories with acceptance criteria | Elman | Nine stories reviewed | Draft supplied |
-| GWT scenarios for critical part | Elman/Developer | critical-scenarios + tests | Draft supplied |
-| ≥2 ADRs architecture and technology | Elman | ADR-0001/0002 + extras | Draft supplied |
-| C4 context and container diagrams | Elman | Rendered verified diagrams | Draft supplied |
-| Formatter/linter + pre-commit | Firuz/Developer | Ruff config + hooks | Pending |
-| Protected main, no direct push, approval + green CI | Developer/Firuz | GitHub rule/settings | Pending |
-| PR template change/why/test/AI | Firuz | .github/pull_request_template.md | Draft supplied |
-| Unit/integration tests each critical rule | Developer | PostgreSQL test output | Pending |
-| Actions lint/tests/coverage/container build | Firuz | CI run and coverage artifact | Pending |
-| Dockerfile + Compose app and DB | Firuz | Clean startup evidence | Pending |
-| Structured logs + health endpoint | Developer/Firuz | Sample redacted logs + HTTP result | Pending |
-| Semgrep + Trivy pipeline | Firuz | Actual scans and CI | Pending |
-| AI code small PRs, review, dependency/license check | All | PRs and dependency review records | Pending |
-| Critical tests written or line-by-line reviewed by team | All | Review record | Pending |
-| Defense demo, live change, individual questions | All | Rehearsal checklist | Pending |
-| Manual QA (team-added quality task) | Askar | QA report + defect evidence | Pending |
-| Next.js storefront (optional for assignment) | Developer | Verified browser flow | Pending |
+Source is the supplied three-page assignment, `Semestr layihəsi tapşırıq və qaydalar.docx`. The original period was seven weeks. The project plan lists four members, within the permitted range of three to four. The assignment allocates five points to documentation and five to the final presentation.
 
-Assignment assessment: 5 points documentation, 5 final presentation (10 total). No invented scoring breakdown or minimum test coverage percentage. Update statuses only after inspection. Frontend not mandatory; teacher approval for custom topic still mandatory.
+| Requirement | Owner | Evidence and status |
+|---|---|---|
+| Custom topic with a difficult part and teacher approval | Developer | Checkout and inventory concurrency are documented. Teacher approval pending evidence. |
+| One GitHub repository with all four members and teacher access | Developer | Repository exists. Access for all required people pending confirmation. |
+| Modular monolith with at least three public module interfaces | Developer | Implemented. [Module architecture](../architecture/modules.md) identifies five core modules and their service interfaces. |
+| Database migrations and HTTP API | Developer | Implemented. [ER diagram](../architecture/data-model.md), committed Django migrations, and the [API contract](../specs/02-api-contract.md). |
+| README with startup and test commands | Elman / Firuz | [README](../../README.md) documents environment setup, Compose startup, seed and tests. The infrastructure verification reported all three services healthy and database/media persistence. |
+| Six to ten stories with acceptance criteria | Elman | Nine [user stories](../requirements/user-stories.md) documented. Final team review pending. |
+| Given/When/Then scenarios for the critical part | Elman / Developer | [Critical scenarios](../requirements/critical-scenarios.md) map checkout and stock rules to automated tests. |
+| At least two ADRs | Elman | Four records document the [architecture](../adr/0001-modular-monolith.md), [stack](../adr/0002-technology-stack.md), [transactions](../adr/0003-transaction-consistency.md), and [authentication](../adr/0004-authentication.md). Final team review pending. |
+| C4 context and container diagrams | Elman | [Context](../architecture/c4-context.md) and [container](../architecture/c4-container.md) diagrams present. Final team review pending. |
+| Formatter, linter and pre-commit | Firuz / Developer | Ruff checks passed in the verified run. [Pre-commit hooks](../../.pre-commit-config.yaml) are configured. |
+| Protected main with review and mandatory green CI | Developer / Firuz | Verified via [GitHub branch protection](https://github.com/nijat-akhundzada/clothing-ecommerce/settings/branches). Requires one approval and six named CI checks, with the head up to date. Dismisses stale approvals, enforces the rules for administrators and blocks force pushes and deletion. |
+| PR template covers change, rationale, verification and AI assistance | Firuz | [PR template](../../.github/pull_request_template.md) present. |
+| Unit and integration tests for critical behavior | Developer | 91 tests passed on PostgreSQL, with 98% statement coverage. See the [critical-scenario mappings](../requirements/critical-scenarios.md). |
+| GitHub Actions lint, tests, coverage and builds | Firuz | Backend quality, Backend testing, Frontend quality, Container builds, Security scan (Semgrep), and Security scan (Trivy) all passed in the evidence run. |
+| Dockerfiles and Compose for application and database | Firuz | [Compose](../../docker-compose.yml) defines backend, frontend and PostgreSQL plus named volumes. uv is build-only in the [backend image](../../backend/Dockerfile). |
+| Structured logs and health endpoint | Developer / Firuz | Implemented. [Runtime contract](../specs/03-runtime-contract.md) describes the checks and logging. Record a redacted sample in the final handoff. |
+| Semgrep and Trivy | Firuz | Verified run reported zero Semgrep findings and zero fixable HIGH/CRITICAL Trivy findings for both application images. |
+| Small AI-assisted PRs with human review, including dependency licenses | All | PR and review history available in GitHub. Final human review and license evidence pending. |
+| Line-by-line review or authorship of critical tests | All | Critical automated tests are linked above. Team review or authorship record pending. |
+| Defense demo, live change and individual questions | All | [Defense checklist](defense-checklist.md) prepared. Rehearsal and defense pending. |
+| Manual QA, a team-added quality task | Askar | [Plan](../qa/manual-test-plan.md) prepared. Formal execution and sign-off pending. |
+| Next.js storefront, optional for the assignment | Developer | Implemented. Formal manual storefront QA remains pending. |
+
+Infrastructure verification refers to [GitHub Actions run 47924151868](https://github.com/nijat-akhundzada/clothing-ecommerce/actions/runs/47924151868) for the PR #7 remediation. It records an automated result for that revision.

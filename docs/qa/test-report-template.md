@@ -3,7 +3,7 @@ Commit/build: TBD | Tester: Askar | Environment: TBD | Execution date: TBD
 
 | Case | Status | Actual outcome | Evidence / defect link |
 |---|---|---|---|
-| QA-01 through QA-23 | Not Run | Populate one row per case during execution | TBD |
+| QA-01 through QA-28 | Not Run | Populate one row per case during execution | TBD |
 
 Counts: Pass TBD / Fail TBD / Blocked TBD / Not Run TBD. Do not report percentage until executed. Automated concurrency test run reference: TBD.
 
