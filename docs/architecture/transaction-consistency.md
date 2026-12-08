@@ -1,6 +1,6 @@
 # Transaction consistency: checkout and cancellation
 
-**Status:** Draft. Based on the code merged in PR #2 (`backend/apps/orders/services.py`, `backend/apps/inventory/services.py`, `backend/apps/cart/services.py`, `backend/apps/catalog/services.py`) and the tests in `backend/tests/`.
+**Status:** Reviewed against the final offline-only application merged in PR #8 (`backend/apps/orders/services.py`, `backend/apps/inventory/services.py`, `backend/apps/cart/services.py`, `backend/apps/catalog/services.py`) and the tests in `backend/tests/`.
 
 This is the main engineering challenge of the project: stock must never be oversold, and cancelling an order must give the stock back exactly once.
 
@@ -26,7 +26,7 @@ The check in step 5 happens after the locks are held, so no other transaction ca
 
 ### Deterministic lock order
 
-Every code path locks rows in the same order: cart, then categories, products and variants, then stock. Within each table rows are locked in ascending primary key. If two checkouts want the same variants in a different order, they still lock them in the same order, so they cannot wait on each other in a circle. That is what prevents deadlocks.
+Checkout acquires locks in a consistent order: cart, then categories, products and variants, then stock. Catalog rows are ordered by primary key and stock rows by variant ID. This reduces deadlock risk between competing checkouts; it is not a guarantee that every possible database deadlock is eliminated. Cancellation instead locks the order before the stock rows.
 
 ### Atomicity
 
@@ -34,12 +34,13 @@ If anything fails after step 1, PostgreSQL rolls back the whole transaction: no 
 
 ## 3. Cancellation and exactly-once stock restore
 
-`cancel_order()` is also one transaction:
+For new offline orders, `cancel_order()` is also one transaction:
 
 1. Lock the order row (`select_for_update`). A customer can only find their own orders; another customer's order returns 404.
 2. If the order is already `CANCELLED`, return it and do nothing else.
 3. Check the order can be cancelled: customers only while `PENDING`; staff while `PENDING` or `CONFIRMED`.
-4. Lock the stock rows (ordered by variant ID), add the quantities back, and set the status to `CANCELLED`.
+4. Reject cancellation of historical United Payment orders that have not already been cancelled.
+5. Lock the stock rows (ordered by variant ID), add the quantities back, and set the status to `CANCELLED`.
 
 Two simultaneous cancel requests both try to lock the same order row. The second one waits. When it gets the lock, it sees `CANCELLED` (step 2) and returns without touching stock. Stock is therefore restored once.
 
@@ -93,4 +94,5 @@ The concurrency tests use real threads, a barrier so both requests start togethe
 
 - There is no idempotency key on the checkout endpoint. Double submission is handled by the cart lock: the second request finds an empty cart.
 - Customers can cancel only `PENDING` orders; this is a business rule, not a technical limit.
-- Payment is offline, so cancellation restores stock and no refund is processed.
+- New checkout is offline-only, so eligible offline cancellation restores stock and no refund is processed.
+- Historical United Payment records are retained read-only. Non-cancelled historical online orders cannot be cancelled through ordinary order actions; fulfillment requires recorded payment approval. Unresolved orders retain their stock allocations.
