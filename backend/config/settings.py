@@ -213,12 +213,6 @@ UNFOLD = {
                 ],
             },
             {
-                "title": "Payments",
-                "items": [
-                    admin_link("Legacy payments", "payments", "payments", "payment")
-                ],
-            },
-            {
                 "title": "Customers",
                 "items": [admin_link("Users", "group", "identity", "user")],
             },
